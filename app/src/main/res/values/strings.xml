@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">YT Skip</string>
+    <string name="service_label">YT Skip – automatické preskočenie reklamy</string>
+    <string name="service_description">Keď sa v aplikácii YouTube objaví tlačidlo „Preskočiť“ / „Skip“, služba naň automaticky ťukne. Reklamu neblokuje – iba za vás stlačí tlačidlo, keď je preskočenie povolené. Číta len obsah obrazovky aplikácií YouTube a YouTube Music a nikam nič neposiela.</string>
+
+    <string name="status_title">Stav služby</string>
+    <string name="status_on">✅ Služba prístupnosti je ZAPNUTÁ</string>
+    <string name="status_off">⚠️ Služba prístupnosti je VYPNUTÁ</string>
+    <string name="status_paused">⏸️ Služba beží, ale automatické preskakovanie je pozastavené</string>
+    <string name="open_accessibility">Otvoriť nastavenia prístupnosti</string>
+    <string name="open_app_info">Otvoriť informácie o aplikácii</string>
+    <string name="setup_steps">Ako zapnúť:\n1. Ťuknite na „Otvoriť nastavenia prístupnosti“.\n2. Nájdite „YT Skip“ (niekedy v časti „Stiahnuté / Nainštalované aplikácie“) a zapnite ho.\n\nAk je prepínač sivý („Obmedzené nastavenie“ – Android 13+):\n1. Ťuknite na „Otvoriť informácie o aplikácii“.\n2. Vpravo hore ⋮ → „Povoliť obmedzené nastavenia“.\n3. Vráťte sa a službu zapnite.</string>
+
+    <string name="settings_title">Nastavenia</string>
+    <string name="pref_enabled">Automaticky preskakovať reklamy</string>
+    <string name="pref_toast">Zobraziť krátku správu po preskočení</string>
+
+    <string name="stats_title">Štatistika</string>
+    <string name="skip_count">Preskočené reklamy: %1$d</string>
+    <string name="reset_count">Vynulovať</string>
+
+    <string name="toast_skipped">⏭ Reklama preskočená</string>
+    <string name="battery_hint">Tip: Na niektorých telefónoch (Xiaomi, Samsung, Huawei…) systém služby na pozadí vypína. Ak to po čase prestane fungovať, vypnite pre YT Skip optimalizáciu batérie.</string>
+</resources>
