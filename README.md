@@ -46,6 +46,17 @@ novších Androidoch často chýba tlačidlo „Aj tak nainštalovať“. Možno
 > **Xiaomi / Samsung / Huawei a pod.:** ak to po čase prestane fungovať, systém službu
 > „uspal“. V nastaveniach batérie pre YT Skip vypnite optimalizáciu / povoľte beh na pozadí.
 
+## Verzie a návrat k 1.0
+
+| Verzia | Súbor | Balíček |
+|---|---|---|
+| 1.0 – overená | `apk/YT-Skip.apk` (git tag `v1.0`) | `sk.adskipper` |
+| 1.1 – skúšobná, opravené chyby z review | `apk/YT-Skip-1.1.apk` | `sk.adskipper.next` |
+
+Sú to dve samostatné appky, môžu byť nainštalované naraz. Zapnutá má byť vždy **len jedna**
+služba prístupnosti. Návrat k 1.0: v Settings → Accessibility vypnite **YT Skip 1.1** a zapnite
+**YT Skip**.
+
 ## Ako to funguje
 
 - `SkipAdService` je `AccessibilityService` obmedzená len na balíčky
@@ -54,11 +65,15 @@ novších Androidoch často chýba tlačidlo „Aj tak nainštalovať“. Možno
   poslednej zmene) prehľadá strom prvkov a hľadá tlačidlo:
   1. podľa známych ID (`skip_ad_button`, `modern_skip_ad_text`, …),
   2. podľa ID obsahujúceho `skip_ad`,
-  3. podľa presného textu/popisu (`Skip`, `Skip ads`, `Preskočiť`, `Přeskočit`, … – viac jazykov).
-- Prvky s číslicami (odpočítavanie „Preskočiť o 5 s“) ignoruje – tlačidlo ešte nie je aktívne.
+  3. podľa presného textu/popisu (`Skip`, `Skip ads`, `Preskočiť`, `Přeskočit`, … – viac jazykov),
+     ale iba v prehrávači alebo počas reklamy; samotné „Skip“ musí spĺňať oboje.
+- Tlačidlá s číslicami, aj vo vnorených prvkoch (odpočítavanie „Preskočiť o 5 s“), ignoruje –
+  ešte nie sú aktívne.
 - Ťukne cez `ACTION_CLICK`; ak tlačidlo zostane, druhý pokus spraví gestom (fyzický „tap“
-  na stred tlačidla). Nikdy neťuká na veľké prvky (napr. celý prehrávač), aby omylom
-  neotvorila stránku inzerenta.
+  na stred tlačidla), ale len ak YouTube na tom mieste nič neprekrýva. Nikdy neťuká, keď by
+  dotyk dostal veľký prvok (napr. celý prehrávač), aby omylom neotvorila stránku inzerenta.
+- Reklamu ráta ako preskočenú, až keď tlačidlo po ťuknutí zmizne. Po 4 neúspešných pokusoch
+  skúša už len raz za 10 s.
 - Appka nemá povolenie na internet – nič nikam neposiela.
 
 V appke je prepínač na dočasné vypnutie, prepínač správy po preskočení a počítadlo
@@ -96,9 +111,10 @@ odinštalovať.
 app/src/main/java/sk/adskipper/
   SkipAdService.java   – služba prístupnosti, hľadá a ťuká na tlačidlo
   SkipMatcher.java     – rozpoznanie tlačidla podľa ID / textu (čistá Java, s testami)
+  TapTracker.java      – opakovanie ťuknutí a počítanie reklám (čistá Java, s testami)
   MainActivity.java    – obrazovka so stavom, nastaveniami a počítadlom
   Prefs.java           – nastavenia a počítadlo
 app/src/main/res/xml/accessibility_service_config.xml – konfigurácia služby
-app/src/test/…/SkipMatcherTest.java – unit testy
-apk/YT-Skip.apk        – hotové APK na inštaláciu
+app/src/test/…         – unit testy
+apk/                   – hotové APK na inštaláciu (1.0 a 1.1)
 ```

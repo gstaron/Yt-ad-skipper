@@ -48,4 +48,32 @@ public class SkipMatcherTest {
         assertFalse(SkipMatcher.isSkipViewId("com.google.android.youtube:id/preskip_skip_ad_timer"));
         assertFalse(SkipMatcher.isSkipViewId("com.google.android.youtube:id/skip_ad_thumbnail"));
     }
+
+    @Test
+    public void genericLabelNeedsPlayerAndAd() {
+        assertTrue(SkipMatcher.isSkipLabelInContext("Skip", true, true));
+        assertFalse(SkipMatcher.isSkipLabelInContext("Skip", false, false)); // vyhľadávanie, dialóg
+        assertFalse(SkipMatcher.isSkipLabelInContext("Skip", false, true));  // chat počas reklamy
+        assertFalse(SkipMatcher.isSkipLabelInContext("Ignorer", true, false));
+    }
+
+    @Test
+    public void adLabelNeedsPlayerOrAd() {
+        assertTrue(SkipMatcher.isSkipLabelInContext("Skip ad", true, false));
+        assertTrue(SkipMatcher.isSkipLabelInContext("Preskočiť reklamu", false, true));
+        assertFalse(SkipMatcher.isSkipLabelInContext("Skip ad", false, false)); // návrh vo vyhľadávaní
+        assertFalse(SkipMatcher.isSkipLabelInContext("Skip ad in 5", true, true));
+        assertFalse(SkipMatcher.isSkipLabelInContext(null, true, true));
+    }
+
+    @Test
+    public void recognisesAdMarkersAndPlayer() {
+        assertTrue(SkipMatcher.isAdMarkerId("com.google.android.youtube:id/ad_progress_text"));
+        assertFalse(SkipMatcher.isAdMarkerId("com.google.android.youtube:id/skip_ad_button"));
+        assertFalse(SkipMatcher.isAdMarkerId(null));
+        assertTrue(SkipMatcher.isPlayerId("com.google.android.youtube:id/player_overlays"));
+        // Tento prvok obaľuje celú obrazovku, nielen prehrávač.
+        assertFalse(SkipMatcher.isPlayerId("com.google.android.youtube:id/slim_status_bar_player_container"));
+        assertFalse(SkipMatcher.isPlayerId(null));
+    }
 }
