@@ -44,6 +44,9 @@ public class MainActivity extends Activity {
         switchEnabled.setOnCheckedChangeListener((b, checked) -> Prefs.setEnabled(this, checked));
         switchToast.setChecked(Prefs.showToast(this));
         switchToast.setOnCheckedChangeListener((b, checked) -> Prefs.setShowToast(this, checked));
+        Switch switchReopen = findViewById(R.id.switch_reopen);
+        switchReopen.setChecked(Prefs.reopenOnAd(this));
+        switchReopen.setOnCheckedChangeListener((b, checked) -> Prefs.setReopenOnAd(this, checked));
     }
 
     @Override

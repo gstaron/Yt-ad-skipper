@@ -15,11 +15,14 @@
     <string name="settings_title">Nastavenia</string>
     <string name="pref_enabled">Automaticky preskakovať reklamy</string>
     <string name="pref_toast">Zobraziť krátku správu po preskočení</string>
+    <string name="pref_reopen">Keď začne reklama, zavrieť a znova otvoriť video (experimentálne)</string>
+    <string name="pref_reopen_hint">Ak sa po otvorení videa spustí reklama, služba stlačí Späť a ťukne na to isté video znova – najviac 3×. Funguje len pre videá otvorené ťuknutím v appke YouTube.</string>
 
     <string name="stats_title">Štatistika</string>
     <string name="skip_count">Preskočené reklamy: %1$d</string>
     <string name="reset_count">Vynulovať</string>
 
+    <string name="toast_reopened">↻ Reklama – otváram video znova (%1$d/%2$d)</string>
     <string name="toast_skipped">⏭ Reklama preskočená</string>
     <string name="battery_hint">Tip: Na niektorých telefónoch (Xiaomi, Samsung, Huawei…) systém služby na pozadí vypína. Ak to po čase prestane fungovať, vypnite pre YT Skip optimalizáciu batérie.</string>
 </resources>

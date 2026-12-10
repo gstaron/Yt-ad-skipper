@@ -7,6 +7,7 @@ import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.TextUtils;
 import android.util.Log;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -49,6 +50,19 @@ public class SkipAdService extends AccessibilityService {
     private static final float MAX_WIDTH_FRACTION = 0.6f;
     private static final float MAX_HEIGHT_FRACTION = 0.35f;
 
+    // --- Znova otvoriť video, keď začne reklama (voliteľné) ---
+    static final String YOUTUBE = "com.google.android.youtube";
+    /** Reklamu rátame k ťuknutiu na dlaždicu len ak sa objaví do tohto času. */
+    private static final long REOPEN_WINDOW_MS = 15000;
+    /** Najviac toľkokrát video zavrieme a otvoríme; potom necháme reklamu bežať. */
+    static final int MAX_REOPEN_ATTEMPTS = 3;
+    /** Po stlačení Späť počkáme, kým sa ukáže zoznam videí. */
+    private static final long REOPEN_FIND_DELAY_MS = 900;
+    private static final long REOPEN_FIND_RETRY_MS = 500;
+    private static final int REOPEN_FIND_TRIES = 4;
+    /** Po opätovnom otvorení chvíľu nehľadáme reklamu (stará môže ešte svietiť v miniprehrávači). */
+    private static final long REOPEN_GRACE_MS = 2000;
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable scanTask = () -> {
         scanScheduled = false;
@@ -61,6 +75,15 @@ public class SkipAdService extends AccessibilityService {
     private long lastClickAt = -CLICK_COOLDOWN_MS;
     private long lastCountedAt = -SAME_AD_WINDOW_MS;
 
+    /** Popis dlaždice videa, na ktorú používateľ naposledy ťukol. */
+    private String tileKey;
+    private long tileClickedAt;
+    private int reopenAttempts;
+    private boolean reopenInProgress;
+    private long reopenedAt = -REOPEN_GRACE_MS;
+    private int findTriesLeft;
+    private final Runnable findTileTask = this::findAndOpenTile;
+
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
@@ -72,6 +95,11 @@ public class SkipAdService extends AccessibilityService {
         if (event == null || !Prefs.isEnabled(this)) return;
         CharSequence pkg = event.getPackageName();
         if (pkg == null || !TARGET_PACKAGES.contains(pkg.toString())) return;
+
+        if (event.getEventType() == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            if (YOUTUBE.contentEquals(pkg)) onClicked(event);
+            return;
+        }
 
         if (!scanScheduled) {
             scanScheduled = true;
@@ -116,6 +144,142 @@ public class SkipAdService extends AccessibilityService {
                 return;
             }
         }
+        maybeReopen(now);
+    }
+
+    // ------------------------------------------------------------------
+    // Znova otvoriť video, keď začne reklama
+    // ------------------------------------------------------------------
+
+    /** Zapamätá si dlaždicu videa, na ktorú používateľ (alebo my) ťukol. */
+    private void onClicked(AccessibilityEvent event) {
+        String key = clickKey(event);
+        if (!AdMatcher.isTileKey(key)) return;
+        if (!key.equals(tileKey)) reopenAttempts = 0; // iné video → počítame odznova
+        tileKey = key;
+        tileClickedAt = SystemClock.uptimeMillis();
+    }
+
+    private static String clickKey(AccessibilityEvent event) {
+        AccessibilityNodeInfo source = event.getSource();
+        if (source != null) {
+            String key = nodeKey(source);
+            if (key != null) return key;
+        }
+        if (event.getContentDescription() != null) return event.getContentDescription().toString().trim();
+        if (!event.getText().isEmpty()) return TextUtils.join(" ", event.getText()).trim();
+        return null;
+    }
+
+    private static String nodeKey(AccessibilityNodeInfo node) {
+        CharSequence key = node.getContentDescription();
+        if (TextUtils.isEmpty(key)) key = node.getText();
+        return TextUtils.isEmpty(key) ? null : key.toString().trim();
+    }
+
+    private void maybeReopen(long now) {
+        if (reopenInProgress || tileKey == null || !Prefs.reopenOnAd(this)) return;
+        if (now - tileClickedAt > REOPEN_WINDOW_MS || now - reopenedAt < REOPEN_GRACE_MS) return;
+        if (reopenAttempts >= MAX_REOPEN_ATTEMPTS) return;
+
+        AccessibilityNodeInfo adNode = null;
+        for (AccessibilityNodeInfo root : targetRoots()) {
+            if (!YOUTUBE.contentEquals(root.getPackageName())) continue;
+            try {
+                adNode = findAdIndicator(root);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Chyba pri hľadaní reklamy", e);
+            }
+            if (adNode != null) break;
+        }
+        if (adNode == null) return;
+
+        reopenAttempts++;
+        reopenInProgress = true;
+        Log.i(TAG, "Reklama " + describe(adNode) + " → zatváram video (pokus "
+                + reopenAttempts + "/" + MAX_REOPEN_ATTEMPTS + ")");
+        if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+            reopenInProgress = false;
+            return;
+        }
+        findTriesLeft = REOPEN_FIND_TRIES;
+        handler.postDelayed(findTileTask, REOPEN_FIND_DELAY_MS);
+    }
+
+    /** Po stlačení Späť nájde tú istú dlaždicu a ťukne na ňu. */
+    private void findAndOpenTile() {
+        String key = tileKey;
+        for (AccessibilityNodeInfo root : targetRoots()) {
+            if (!YOUTUBE.contentEquals(root.getPackageName())) continue;
+            AccessibilityNodeInfo tile;
+            try {
+                tile = findTile(root, key);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Chyba pri hľadaní dlaždice", e);
+                continue;
+            }
+            if (tile == null) continue;
+            AccessibilityNodeInfo target = tile;
+            for (int i = 0; i < 4 && target != null && !target.isClickable(); i++) {
+                target = target.getParent();
+            }
+            if (target != null && target.isClickable()
+                    && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                long now = SystemClock.uptimeMillis();
+                reopenedAt = now;
+                tileClickedAt = now;
+                reopenInProgress = false;
+                Log.i(TAG, "Video znova otvorené (pokus " + reopenAttempts + ")");
+                if (Prefs.showToast(this)) {
+                    Toast.makeText(this, getString(R.string.toast_reopened,
+                            reopenAttempts, MAX_REOPEN_ATTEMPTS), Toast.LENGTH_SHORT).show();
+                }
+                return;
+            }
+        }
+        if (--findTriesLeft > 0) {
+            handler.postDelayed(findTileTask, REOPEN_FIND_RETRY_MS);
+            return;
+        }
+        Log.i(TAG, "Dlaždicu videa sa nepodarilo nájsť – vzdávam to");
+        tileKey = null;
+        reopenInProgress = false;
+    }
+
+    private static AccessibilityNodeInfo findAdIndicator(AccessibilityNodeInfo root) {
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        int visited = 0;
+        while (!queue.isEmpty() && visited++ < MAX_NODES) {
+            AccessibilityNodeInfo node = queue.poll();
+            if (node.isVisibleToUser()
+                    && (AdMatcher.isAdViewId(node.getViewIdResourceName())
+                    || AdMatcher.isAdLabel(node.getText())
+                    || AdMatcher.isAdLabel(node.getContentDescription()))) {
+                return node;
+            }
+            for (int i = 0; i < node.getChildCount(); i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child != null) queue.add(child);
+            }
+        }
+        return null;
+    }
+
+    private static AccessibilityNodeInfo findTile(AccessibilityNodeInfo root, String key) {
+        if (key == null) return null;
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        int visited = 0;
+        while (!queue.isEmpty() && visited++ < MAX_NODES) {
+            AccessibilityNodeInfo node = queue.poll();
+            if (node.isVisibleToUser() && key.equals(nodeKey(node))) return node;
+            for (int i = 0; i < node.getChildCount(); i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child != null) queue.add(child);
+            }
+        }
+        return null;
     }
 
     private List<AccessibilityNodeInfo> targetRoots() {

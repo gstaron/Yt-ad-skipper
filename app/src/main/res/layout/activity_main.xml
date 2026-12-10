@@ -68,6 +68,19 @@
             android:minHeight="48dp"
             android:text="@string/pref_toast" />
 
+        <Switch
+            android:id="@+id/switch_reopen"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:text="@string/pref_reopen" />
+
+        <TextView
+            style="@android:style/TextAppearance.Material.Caption"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/pref_reopen_hint" />
+
         <TextView
             style="@android:style/TextAppearance.Material.Subhead"
             android:layout_width="wrap_content"
