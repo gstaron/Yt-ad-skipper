@@ -75,14 +75,20 @@ public class SkipAdService extends AccessibilityService {
     private long lastClickAt = -CLICK_COOLDOWN_MS;
     private long lastCountedAt = -SAME_AD_WINDOW_MS;
 
-    /** Popis dlaždice videa, na ktorú používateľ naposledy ťukol. */
-    private String tileKey;
-    private long tileClickedAt;
+    /** Názov videa (začiatok popisu dlaždice), ktoré otvárame znova. */
+    private String tileTitle;
     private int reopenAttempts;
     private boolean reopenInProgress;
     private long reopenedAt = -REOPEN_GRACE_MS;
     private int findTriesLeft;
     private final Runnable findTileTask = this::findAndOpenTile;
+    /** Po Späť ostane video v miniprehrávači – najprv ho treba zavrieť, inak sa len zväčší. */
+    private boolean miniPlayerHandled;
+    private int closeTriesLeft;
+    private static final int MINI_CLOSE_TRIES = 5;
+    private static final long MINI_CLOSE_RETRY_MS = 400;
+    /** Po zavretí miniprehrávača počkáme, kým zmizne, a až potom ťukneme na dlaždicu. */
+    private static final long AFTER_MINI_CLOSE_MS = 700;
 
     @Override
     protected void onServiceConnected() {
@@ -97,9 +103,9 @@ public class SkipAdService extends AccessibilityService {
         if (pkg == null || !TARGET_PACKAGES.contains(pkg.toString())) return;
 
         if (event.getEventType() == AccessibilityEvent.TYPE_VIEW_CLICKED) {
-            if (YOUTUBE.contentEquals(pkg)) onClicked(event);
             return;
         }
+
 
         if (!scanScheduled) {
             scanScheduled = true;
@@ -124,7 +130,9 @@ public class SkipAdService extends AccessibilityService {
     private void scan() {
         long now = SystemClock.uptimeMillis();
         lastScanAt = now;
-        if (!Prefs.isEnabled(this) || now - lastClickAt < CLICK_COOLDOWN_MS) return;
+        if (!Prefs.isEnabled(this)) return;
+        trackNavigation(now);
+        if (now - lastClickAt < CLICK_COOLDOWN_MS) return;
 
         // Úvod videa: reklamu nepreskakujeme, video zavrieme a otvoríme znova.
         // Preskakujeme len reklamy počas behu videa (alebo keď už znova otvoriť nejde).
@@ -145,6 +153,11 @@ public class SkipAdService extends AccessibilityService {
             }
             if (skip == null) continue;
 
+            Log.d(TAG, "Skip tlačidlo: startPhase=" + inStartPhase(now)
+                    + " prehrávač=" + onWatchPage + " názov=" + tileTitle
+                    + " odOtvorenia=" + (now - watchOpenedAt) + "ms"
+                    + " pokusy=" + reopenAttempts
+                    + " reopenPref=" + Prefs.reopenOnAd(this));
             boolean retry = now - lastClickAt < RETRY_WINDOW_MS;
             if (click(root, skip, retry)) {
                 lastClickAt = SystemClock.uptimeMillis();
@@ -154,35 +167,157 @@ public class SkipAdService extends AccessibilityService {
         }
     }
 
-    /** Sme ešte v úvode videa otvoreného ťuknutím, keď ešte môžeme skúsiť otvoriť ho znova? */
+    /** Sme ešte v úvode videa, keď sa oplatí skúsiť ho otvoriť znova? */
     private boolean inStartPhase(long now) {
-        return tileKey != null && Prefs.reopenOnAd(this)
-                && now - tileClickedAt <= REOPEN_WINDOW_MS
+        return onWatchPage && Prefs.reopenOnAd(this)
+                && now - watchOpenedAt <= REOPEN_WINDOW_MS
                 && reopenAttempts < MAX_REOPEN_ATTEMPTS;
     }
 
     // ------------------------------------------------------------------
-    // Znova otvoriť video, keď začne reklama
+    // Znova otvoriť video, keď začne reklama.
+    // YouTube pri ťuknutí na dlaždicu neposiela TYPE_VIEW_CLICKED, preto sledujeme
+    // zoznam (dlaždice) a prehrávač (watch_player) a video spárujeme podľa názvu.
     // ------------------------------------------------------------------
 
-    /** Zapamätá si dlaždicu videa, na ktorú používateľ (alebo my) ťukol. */
-    private void onClicked(AccessibilityEvent event) {
-        String key = clickKey(event);
-        if (!AdMatcher.isTileKey(key)) return;
-        if (!key.equals(tileKey)) reopenAttempts = 0; // iné video → počítame odznova
-        tileKey = key;
-        tileClickedAt = SystemClock.uptimeMillis();
+    /** Plný prehrávač: takmer celá šírka a aspoň takáto časť výšky (miniprehrávač nie). */
+    private static final float WATCH_MIN_WIDTH_FRACTION = 0.9f;
+    private static final float WATCH_MIN_HEIGHT_FRACTION = 0.2f;
+    private static final int MAX_REMEMBERED_TILES = 40;
+    /** Prehrávač otvorený do tohto času po našom ťuknutí je náš pokus, nie nové video. */
+    private static final long OWN_REOPEN_WINDOW_MS = 6000;
+
+    /** Popisy dlaždíc videí, ktoré boli naposledy vidieť v zozname. */
+    private final List<String> lastTiles = new ArrayList<>();
+    private boolean onWatchPage;
+    private long watchOpenedAt = -REOPEN_WINDOW_MS;
+    private long ownReopenAt = -OWN_REOPEN_WINDOW_MS;
+
+    private List<AccessibilityNodeInfo> youtubeRoots() {
+        List<AccessibilityNodeInfo> roots = new ArrayList<>();
+        for (AccessibilityNodeInfo r : targetRoots()) {
+            if (YOUTUBE.contentEquals(r.getPackageName())) roots.add(r);
+        }
+        return roots;
     }
 
-    private static String clickKey(AccessibilityEvent event) {
-        AccessibilityNodeInfo source = event.getSource();
-        if (source != null) {
-            String key = nodeKey(source);
-            if (key != null) return key;
+    private void trackNavigation(long now) {
+        List<AccessibilityNodeInfo> roots = youtubeRoots();
+        if (roots.isEmpty()) return;
+        try {
+            boolean watch = false;
+            for (AccessibilityNodeInfo r : roots) watch |= !fullPlayers(r).isEmpty();
+            if (!watch) {
+                if (onWatchPage) Log.d(TAG, "Prehrávač zatvorený/zmenšený");
+                onWatchPage = false;
+                List<String> tiles = new ArrayList<>();
+                for (AccessibilityNodeInfo r : roots) tiles.addAll(collectTiles(r));
+                if (!tiles.isEmpty()) {
+                    lastTiles.clear();
+                    lastTiles.addAll(tiles);
+                }
+                return;
+            }
+            if (onWatchPage) return;
+            onWatchPage = true;
+            watchOpenedAt = now;
+            boolean own = now - ownReopenAt <= OWN_REOPEN_WINDOW_MS;
+            if (!own) {
+                reopenAttempts = 0; // video otvoril používateľ → počítame odznova
+                tileTitle = null;
+            }
+            Log.i(TAG, "Prehrávač otvorený (" + (own ? "náš pokus " + reopenAttempts : "nové video")
+                    + ", dlaždíc v pamäti " + lastTiles.size() + ")");
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Chyba pri sledovaní navigácie", e);
         }
-        if (event.getContentDescription() != null) return event.getContentDescription().toString().trim();
-        if (!event.getText().isEmpty()) return TextUtils.join(" ", event.getText()).trim();
-        return null;
+    }
+
+    /** Viditeľné uzly watch_player v plnej veľkosti. */
+    private static List<AccessibilityNodeInfo> fullPlayers(AccessibilityNodeInfo root) {
+        List<AccessibilityNodeInfo> result = new ArrayList<>();
+        List<AccessibilityNodeInfo> players =
+                root.findAccessibilityNodeInfosByViewId(YOUTUBE + ":id/watch_player");
+        if (players == null) return result;
+        Rect screen = new Rect();
+        root.getBoundsInScreen(screen);
+        for (AccessibilityNodeInfo p : players) {
+            if (!p.isVisibleToUser()) continue;
+            Rect b = new Rect();
+            p.getBoundsInScreen(b);
+            if (screen.isEmpty()
+                    || (b.width() >= screen.width() * WATCH_MIN_WIDTH_FRACTION
+                    && b.height() >= screen.height() * WATCH_MIN_HEIGHT_FRACTION)) {
+                result.add(p);
+            }
+        }
+        return result;
+    }
+
+    /** Viditeľné klikateľné dlaždice videí: dlhý popis „Názov - dĺžka - kanál - …“. */
+    private static List<String> collectTiles(AccessibilityNodeInfo root) {
+        List<String> tiles = new ArrayList<>();
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        int visited = 0;
+        while (!queue.isEmpty() && visited++ < MAX_NODES && tiles.size() < MAX_REMEMBERED_TILES) {
+            AccessibilityNodeInfo node = queue.poll();
+            String key = nodeKey(node);
+            if (node.isClickable() && node.isVisibleToUser() && key != null
+                    && AdMatcher.isTileKey(key) && key.contains(" - ")
+                    && !AdMatcher.isAdLabel(key.split(" - ", 2)[0])) {
+                tiles.add(key);
+                continue; // deti dlaždice nás nezaujímajú
+            }
+            for (int i = 0; i < node.getChildCount(); i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child != null) queue.add(child);
+            }
+        }
+        return tiles;
+    }
+
+    /**
+     * Názov práve otvoreného videa: text na obrazovke prehrávača, ktorým začína popis
+     * niektorej zapamätanej dlaždice („Názov - …“). Pri viacerých zhodách berieme
+     * najvyššie položený text – názov je nad zoznamom súvisiacich videí.
+     */
+    private String findOpenedTitle(AccessibilityNodeInfo root) {
+        if (lastTiles.isEmpty()) return null;
+        String best = null;
+        int bestTop = Integer.MAX_VALUE;
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        int visited = 0;
+        while (!queue.isEmpty() && visited++ < MAX_NODES) {
+            AccessibilityNodeInfo node = queue.poll();
+            if (node.isVisibleToUser()) {
+                for (CharSequence cs : new CharSequence[]{node.getText(), node.getContentDescription()}) {
+                    if (TextUtils.isEmpty(cs)) continue;
+                    String t = cs.toString().trim();
+                    if (t.length() < 3 || !isTileTitle(t)) continue;
+                    Rect b = new Rect();
+                    node.getBoundsInScreen(b);
+                    if (b.top < bestTop) {
+                        best = t;
+                        bestTop = b.top;
+                    }
+                }
+            }
+            for (int i = 0; i < node.getChildCount(); i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child != null) queue.add(child);
+            }
+        }
+        return best;
+    }
+
+    private boolean isTileTitle(String title) {
+        String prefix = title + " - ";
+        for (String tile : lastTiles) {
+            if (tile.startsWith(prefix)) return true;
+        }
+        return false;
     }
 
     private static String nodeKey(AccessibilityNodeInfo node) {
@@ -191,43 +326,123 @@ public class SkipAdService extends AccessibilityService {
         return TextUtils.isEmpty(key) ? null : key.toString().trim();
     }
 
-    /** Ak v úvode videa beží reklama, stlačí Späť a naplánuje opätovné otvorenie. */
+    /** Ak v úvode videa beží v prehrávači reklama, stlačí Späť a naplánuje opätovné otvorenie. */
     private boolean maybeReopen(long now) {
         if (reopenInProgress || !inStartPhase(now) || now - reopenedAt < REOPEN_GRACE_MS) return false;
 
+        List<AccessibilityNodeInfo> roots = youtubeRoots();
         AccessibilityNodeInfo adNode = null;
-        for (AccessibilityNodeInfo root : targetRoots()) {
-            if (!YOUTUBE.contentEquals(root.getPackageName())) continue;
-            try {
-                adNode = findAdIndicator(root);
-            } catch (RuntimeException e) {
-                Log.w(TAG, "Chyba pri hľadaní reklamy", e);
+        try {
+            for (AccessibilityNodeInfo root : roots) {
+                for (AccessibilityNodeInfo player : fullPlayers(root)) {
+                    adNode = findAdIndicator(player);
+                    if (adNode != null) break;
+                }
+                if (adNode != null) break;
             }
-            if (adNode != null) break;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Chyba pri hľadaní reklamy", e);
         }
         if (adNode == null) return false;
 
+        if (tileTitle == null) {
+            for (AccessibilityNodeInfo root : roots) {
+                try {
+                    tileTitle = findOpenedTitle(root);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Chyba pri hľadaní názvu", e);
+                }
+                if (tileTitle != null) break;
+            }
+            if (tileTitle == null) {
+                // Názov sa možno ešte len načítava – skúsime pri ďalšej zmene obrazovky.
+                Log.d(TAG, "Reklama v úvode, ale názov videa zatiaľ neviem spárovať s dlaždicou");
+                return false;
+            }
+        }
+
         reopenAttempts++;
         reopenInProgress = true;
-        Log.i(TAG, "Reklama " + describe(adNode) + " → zatváram video (pokus "
-                + reopenAttempts + "/" + MAX_REOPEN_ATTEMPTS + ")");
+        Log.i(TAG, "Reklama " + describe(adNode) + " v úvode „" + tileTitle
+                + "“ → zatváram video (pokus " + reopenAttempts + "/" + MAX_REOPEN_ATTEMPTS + ")");
         if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
             reopenInProgress = false;
             return false;
         }
         findTriesLeft = REOPEN_FIND_TRIES;
+        closeTriesLeft = MINI_CLOSE_TRIES;
+        miniPlayerHandled = false;
         handler.postDelayed(findTileTask, REOPEN_FIND_DELAY_MS);
         return true;
     }
 
-    /** Po stlačení Späť nájde tú istú dlaždicu a ťukne na ňu. */
+    /** Tlačidlo „Zavrieť“ miniprehrávača (popis ako „Close minimized player“). */
+    private static AccessibilityNodeInfo findMiniPlayerClose(AccessibilityNodeInfo root) {
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        int visited = 0;
+        while (!queue.isEmpty() && visited++ < MAX_NODES) {
+            AccessibilityNodeInfo node = queue.poll();
+            if (node.isVisibleToUser() && AdMatcher.isMiniPlayerClose(
+                    node.getContentDescription(), node.getViewIdResourceName())) {
+                return node;
+            }
+            for (int i = 0; i < node.getChildCount(); i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child != null) queue.add(child);
+            }
+        }
+        return null;
+    }
+
+    /** Krok 1 po Späť: zavrieť miniprehrávač. Vráti true, ak sa ťuklo (ďalší krok neskôr). */
+    private boolean closeMiniPlayer() {
+        for (AccessibilityNodeInfo root : youtubeRoots()) {
+            AccessibilityNodeInfo close;
+            try {
+                close = findMiniPlayerClose(root);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Chyba pri hľadaní miniprehrávača", e);
+                continue;
+            }
+            if (close == null) continue;
+            AccessibilityNodeInfo target = close;
+            for (int i = 0; i < 3 && target != null && !target.isClickable(); i++) {
+                target = target.getParent();
+            }
+            if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                Log.i(TAG, "Miniprehrávač zavretý " + describe(close));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Po stlačení Späť zavrie miniprehrávač, nájde dlaždicu s tým istým názvom a ťukne na ňu. */
     private void findAndOpenTile() {
-        String key = tileKey;
-        for (AccessibilityNodeInfo root : targetRoots()) {
-            if (!YOUTUBE.contentEquals(root.getPackageName())) continue;
+        if (!miniPlayerHandled) {
+            if (closeMiniPlayer()) {
+                miniPlayerHandled = true;
+                handler.postDelayed(findTileTask, AFTER_MINI_CLOSE_MS);
+                return;
+            }
+            if (--closeTriesLeft > 0) {
+                handler.postDelayed(findTileTask, MINI_CLOSE_RETRY_MS);
+                return;
+            }
+            // Bez zavretia miniprehrávača by sa video len zväčšilo a reklama bežala ďalej.
+            Log.i(TAG, "Miniprehrávač sa nepodarilo zavrieť – vzdávam to");
+            lastDumpAt = -10000;
+            dumpTree("miniprehrávač nenájdený");
+            reopenAttempts = MAX_REOPEN_ATTEMPTS;
+            reopenInProgress = false;
+            return;
+        }
+        String title = tileTitle;
+        for (AccessibilityNodeInfo root : youtubeRoots()) {
             AccessibilityNodeInfo tile;
             try {
-                tile = findTile(root, key);
+                tile = findTile(root, title);
             } catch (RuntimeException e) {
                 Log.w(TAG, "Chyba pri hľadaní dlaždice", e);
                 continue;
@@ -241,7 +456,7 @@ public class SkipAdService extends AccessibilityService {
                     && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 long now = SystemClock.uptimeMillis();
                 reopenedAt = now;
-                tileClickedAt = now;
+                ownReopenAt = now;
                 reopenInProgress = false;
                 Log.i(TAG, "Video znova otvorené (pokus " + reopenAttempts + ")");
                 if (Prefs.showToast(this)) {
@@ -255,8 +470,10 @@ public class SkipAdService extends AccessibilityService {
             handler.postDelayed(findTileTask, REOPEN_FIND_RETRY_MS);
             return;
         }
-        Log.i(TAG, "Dlaždicu videa sa nepodarilo nájsť – vzdávam to");
-        tileKey = null;
+        Log.i(TAG, "Dlaždicu „" + title + "“ sa nepodarilo nájsť – vzdávam to");
+        lastDumpAt = -10000;
+        dumpTree("dlaždica nenájdená");
+        reopenAttempts = MAX_REOPEN_ATTEMPTS; // pre toto video už neskúšame
         reopenInProgress = false;
     }
 
@@ -280,14 +497,16 @@ public class SkipAdService extends AccessibilityService {
         return null;
     }
 
-    private static AccessibilityNodeInfo findTile(AccessibilityNodeInfo root, String key) {
-        if (key == null) return null;
+    private static AccessibilityNodeInfo findTile(AccessibilityNodeInfo root, String title) {
+        if (title == null) return null;
+        String prefix = title + " - ";
         ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
         queue.add(root);
         int visited = 0;
         while (!queue.isEmpty() && visited++ < MAX_NODES) {
             AccessibilityNodeInfo node = queue.poll();
-            if (node.isVisibleToUser() && key.equals(nodeKey(node))) return node;
+            String k = nodeKey(node);
+            if (node.isVisibleToUser() && node.isClickable() && k != null && k.startsWith(prefix)) return node;
             for (int i = 0; i < node.getChildCount(); i++) {
                 AccessibilityNodeInfo child = node.getChild(i);
                 if (child != null) queue.add(child);
@@ -400,6 +619,59 @@ public class SkipAdService extends AccessibilityService {
         return "[id=" + node.getViewIdResourceName()
                 + ", text=" + node.getText()
                 + ", desc=" + node.getContentDescription() + "]";
+    }
+
+    // ------------------------------------------------------------------
+    // DIAGNOSTIKA: výpis stromu prístupnosti do logu
+    // ------------------------------------------------------------------
+
+    private long lastDumpAt = -10000;
+
+    private void dumpTree(String reason) {
+        long now = SystemClock.uptimeMillis();
+        if (now - lastDumpAt < 3000) return;
+        lastDumpAt = now;
+        int n = 0;
+        for (AccessibilityNodeInfo root : targetRoots()) {
+            if (!YOUTUBE.contentEquals(root.getPackageName())) continue;
+            Log.d(TAG, "STROM begin (" + reason + ")");
+            try {
+                n = dumpNode(root, 0, n);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "STROM chyba", e);
+            }
+            Log.d(TAG, "STROM end, uzlov=" + n);
+        }
+    }
+
+    private static int dumpNode(AccessibilityNodeInfo node, int depth, int n) {
+        if (node == null || n >= 600) return n;
+        n++;
+        CharSequence d = node.getContentDescription();
+        CharSequence t = node.getText();
+        String id = node.getViewIdResourceName();
+        if (id != null || !TextUtils.isEmpty(d) || !TextUtils.isEmpty(t) || node.isClickable()) {
+            Rect b = new Rect();
+            node.getBoundsInScreen(b);
+            String cls = node.getClassName() == null ? "?" : node.getClassName().toString();
+            cls = cls.substring(cls.lastIndexOf('.') + 1);
+            Log.d(TAG, "N" + depth + " " + cls
+                    + (id != null ? " id=" + id.substring(id.indexOf('/') + 1) : "")
+                    + (node.isClickable() ? " CLICK" : "")
+                    + (node.isVisibleToUser() ? "" : " hidden")
+                    + " " + b.toShortString()
+                    + (TextUtils.isEmpty(d) ? "" : " desc=" + trim(d))
+                    + (TextUtils.isEmpty(t) ? "" : " text=" + trim(t)));
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            n = dumpNode(node.getChild(i), depth + 1, n);
+        }
+        return n;
+    }
+
+    private static String trim(CharSequence s) {
+        String v = s.toString().replace('\n', ' ');
+        return v.length() > 150 ? v.substring(0, 150) + "…" : v;
     }
 
     private void onSkipped() {

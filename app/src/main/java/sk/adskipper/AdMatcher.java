@@ -58,6 +58,25 @@ final class AdMatcher {
                 && SkipMatcher.containsDigit(normalized);
     }
 
+    /** Popisy tlačidla, ktoré zavrie miniprehrávač (po normalizácii). */
+    private static final Set<String> MINI_CLOSE_LABELS = new HashSet<>(Arrays.asList(
+            "close minimized player", "close miniplayer", "close mini player",
+            "zavrieť minimalizovaný prehrávač", "zavrieť miniprehrávač",
+            "zavřít minimalizovaný přehrávač", "zavřít minipřehrávač"
+    ));
+
+    /** Je prvok tlačidlo „Zavrieť“ miniprehrávača? Podľa popisu, alebo podľa ID (mini…close). */
+    static boolean isMiniPlayerClose(CharSequence desc, String resourceName) {
+        if (desc != null && desc.length() <= 60
+                && MINI_CLOSE_LABELS.contains(SkipMatcher.normalize(desc.toString()))) {
+            return true;
+        }
+        if (resourceName == null) return false;
+        int idx = resourceName.indexOf(":id/");
+        String id = (idx >= 0 ? resourceName.substring(idx + 4) : resourceName).toLowerCase(Locale.ROOT);
+        return id.contains("mini") && (id.contains("close") || id.contains("dismiss"));
+    }
+
     /** Je popis ťuknutého prvku dosť konkrétny, aby sme podľa neho dlaždicu neskôr našli? */
     static boolean isTileKey(CharSequence key) {
         if (key == null) return false;

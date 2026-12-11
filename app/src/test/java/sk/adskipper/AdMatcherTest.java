@@ -33,6 +33,15 @@ public class AdMatcherTest {
     }
 
     @Test
+    public void recognisesMiniPlayerClose() {
+        assertTrue(AdMatcher.isMiniPlayerClose("Close minimized player", null));
+        assertTrue(AdMatcher.isMiniPlayerClose("Zavrieť minimalizovaný prehrávač", null));
+        assertTrue(AdMatcher.isMiniPlayerClose(null, "com.google.android.youtube:id/mini_player_close_button"));
+        assertFalse(AdMatcher.isMiniPlayerClose("Close", null));
+        assertFalse(AdMatcher.isMiniPlayerClose("More options", "com.google.android.youtube:id/menu_item_view"));
+    }
+
+    @Test
     public void tileKeysNeedLongDescription() {
         assertTrue(AdMatcher.isTileKey("Ako upiecť chlieb – Kanál Pekár – 12 minút – Prehrať video"));
         assertFalse(AdMatcher.isTileKey("Pozastaviť video"));

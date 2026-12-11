@@ -64,17 +64,23 @@ novších Androidoch často chýba tlačidlo „Aj tak nainštalovať“. Možno
 V appke je prepínač na dočasné vypnutie, prepínač správy po preskočení a počítadlo
 preskočených reklám.
 
-### Znova otvoriť video, keď začne reklama (experimentálne, predvolene vypnuté)
+### Znova otvoriť video, keď začne reklama (predvolene zapnuté)
 
-Po opakovanom zavretí a otvorení videa ho YouTube často spustí už bez reklamy. Keď v appke
-zapnete tento prepínač:
+Po opakovanom zavretí a otvorení videa ho YouTube často spustí už bez reklamy. Reklamu
+na začiatku videa preto služba nepreskakuje, ale video otvára znova:
 
-1. služba si zapamätá dlaždicu videa, na ktorú ste ťukli (podľa jej popisu),
-2. ak sa do 15 s objaví reklama (odznak `Ad`/`Sponzorované`, ID `ad_progress_text`, …)
-   a tlačidlo „Preskočiť“ ešte nie je, stlačí **Späť** a ťukne na tú istú dlaždicu znova,
-3. najviac 3× na jedno video – potom nechá reklamu bežať a preskočí ju ako zvyčajne.
+1. kým ste v zozname, pamätá si viditeľné dlaždice videí (ich popis „Názov - dĺžka - kanál - …“);
+   YouTube pri ťuknutí na dlaždicu neposiela udalosť kliknutia, preto sa nesleduje ťuknutie,
+2. keď sa otvorí prehrávač (`watch_player` na celú šírku) a do 15 s sa v ňom objaví
+   reklama (ID `ad_progress_text`, odznak `Ad`/`Sponsored`, …), zistí názov videa
+   (text, ktorým začína popis niektorej zapamätanej dlaždice),
+3. stlačí **Späť**, zavrie miniprehrávač (`Close minimized player`) – inak by sa video
+   len zväčšilo a reklama bežala ďalej – a ťukne na dlaždicu s tým istým názvom,
+4. opakuje to, kým sa video nespustí bez reklamy, najviac 10× – potom reklamu preskočí.
 
-Funguje len pre videá otvorené ťuknutím v appke YouTube (nie z odkazu ani v YouTube Music).
+Reklamy počas behu videa (po úvodných 15 s) sa preskakujú ako zvyčajne. Funguje len pre
+videá otvorené ťuknutím na dlaždicu v appke YouTube; pri videu z odkazu, zo súvisiacich
+videí na stránke videa či v YouTube Music sa reklama len preskočí.
 Logika rozpoznania je v `AdMatcher.java`; v `adb logcat -s YTSkip` vidno každý pokus.
 
 ## Obmedzenia
