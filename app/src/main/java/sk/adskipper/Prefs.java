@@ -33,9 +33,9 @@ final class Prefs {
         get(context).edit().putBoolean(KEY_TOAST, value).apply();
     }
 
-    /** Experimentálne: keď po otvorení videa začne reklama, video zavrieť a otvoriť znova. */
+    /** Keď po otvorení videa začne reklama, video zavrieť a otvoriť znova. */
     static boolean reopenOnAd(Context context) {
-        return get(context).getBoolean(KEY_REOPEN, false);
+        return get(context).getBoolean(KEY_REOPEN, true);
     }
 
     static void setReopenOnAd(Context context, boolean value) {

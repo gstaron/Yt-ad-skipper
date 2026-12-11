@@ -55,7 +55,7 @@ public class SkipAdService extends AccessibilityService {
     /** Reklamu rátame k ťuknutiu na dlaždicu len ak sa objaví do tohto času. */
     private static final long REOPEN_WINDOW_MS = 15000;
     /** Najviac toľkokrát video zavrieme a otvoríme; potom necháme reklamu bežať. */
-    static final int MAX_REOPEN_ATTEMPTS = 3;
+    static final int MAX_REOPEN_ATTEMPTS = 10;
     /** Po stlačení Späť počkáme, kým sa ukáže zoznam videí. */
     private static final long REOPEN_FIND_DELAY_MS = 900;
     private static final long REOPEN_FIND_RETRY_MS = 500;
@@ -126,6 +126,14 @@ public class SkipAdService extends AccessibilityService {
         lastScanAt = now;
         if (!Prefs.isEnabled(this) || now - lastClickAt < CLICK_COOLDOWN_MS) return;
 
+        // Úvod videa: reklamu nepreskakujeme, video zavrieme a otvoríme znova.
+        // Preskakujeme len reklamy počas behu videa (alebo keď už znova otvoriť nejde).
+        if (reopenInProgress) return;
+        if (inStartPhase(now)) {
+            if (now - reopenedAt < REOPEN_GRACE_MS) return;
+            if (maybeReopen(now)) return;
+        }
+
         for (AccessibilityNodeInfo root : targetRoots()) {
             AccessibilityNodeInfo skip;
             try {
@@ -144,7 +152,13 @@ public class SkipAdService extends AccessibilityService {
                 return;
             }
         }
-        maybeReopen(now);
+    }
+
+    /** Sme ešte v úvode videa otvoreného ťuknutím, keď ešte môžeme skúsiť otvoriť ho znova? */
+    private boolean inStartPhase(long now) {
+        return tileKey != null && Prefs.reopenOnAd(this)
+                && now - tileClickedAt <= REOPEN_WINDOW_MS
+                && reopenAttempts < MAX_REOPEN_ATTEMPTS;
     }
 
     // ------------------------------------------------------------------
@@ -177,10 +191,9 @@ public class SkipAdService extends AccessibilityService {
         return TextUtils.isEmpty(key) ? null : key.toString().trim();
     }
 
-    private void maybeReopen(long now) {
-        if (reopenInProgress || tileKey == null || !Prefs.reopenOnAd(this)) return;
-        if (now - tileClickedAt > REOPEN_WINDOW_MS || now - reopenedAt < REOPEN_GRACE_MS) return;
-        if (reopenAttempts >= MAX_REOPEN_ATTEMPTS) return;
+    /** Ak v úvode videa beží reklama, stlačí Späť a naplánuje opätovné otvorenie. */
+    private boolean maybeReopen(long now) {
+        if (reopenInProgress || !inStartPhase(now) || now - reopenedAt < REOPEN_GRACE_MS) return false;
 
         AccessibilityNodeInfo adNode = null;
         for (AccessibilityNodeInfo root : targetRoots()) {
@@ -192,7 +205,7 @@ public class SkipAdService extends AccessibilityService {
             }
             if (adNode != null) break;
         }
-        if (adNode == null) return;
+        if (adNode == null) return false;
 
         reopenAttempts++;
         reopenInProgress = true;
@@ -200,10 +213,11 @@ public class SkipAdService extends AccessibilityService {
                 + reopenAttempts + "/" + MAX_REOPEN_ATTEMPTS + ")");
         if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
             reopenInProgress = false;
-            return;
+            return false;
         }
         findTriesLeft = REOPEN_FIND_TRIES;
         handler.postDelayed(findTileTask, REOPEN_FIND_DELAY_MS);
+        return true;
     }
 
     /** Po stlačení Späť nájde tú istú dlaždicu a ťukne na ňu. */

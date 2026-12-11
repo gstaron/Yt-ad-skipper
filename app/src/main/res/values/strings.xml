@@ -15,8 +15,8 @@
     <string name="settings_title">Nastavenia</string>
     <string name="pref_enabled">Automaticky preskakovať reklamy</string>
     <string name="pref_toast">Zobraziť krátku správu po preskočení</string>
-    <string name="pref_reopen">Keď začne reklama, zavrieť a znova otvoriť video (experimentálne)</string>
-    <string name="pref_reopen_hint">Ak sa po otvorení videa spustí reklama, služba stlačí Späť a ťukne na to isté video znova – najviac 3×. Funguje len pre videá otvorené ťuknutím v appke YouTube.</string>
+    <string name="pref_reopen">Keď začne reklama, zavrieť a znova otvoriť video</string>
+    <string name="pref_reopen_hint">Ak sa po otvorení videa spustí reklama, služba stlačí Späť a ťukne na to isté video znova, kým sa nespustí bez reklamy – najviac 10×. Reklamy počas videa sa preskakujú. Funguje len pre videá otvorené ťuknutím v appke YouTube.</string>
 
     <string name="stats_title">Štatistika</string>
     <string name="skip_count">Preskočené reklamy: %1$d</string>
