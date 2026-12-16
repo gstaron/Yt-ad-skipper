@@ -57,11 +57,11 @@ public class SkipAdService extends AccessibilityService {
     /** Najviac toľkokrát video zavrieme a otvoríme; potom necháme reklamu bežať. */
     static final int MAX_REOPEN_ATTEMPTS = 10;
     /** Po stlačení Späť počkáme, kým sa ukáže zoznam videí. */
-    private static final long REOPEN_FIND_DELAY_MS = 900;
+    private static final long REOPEN_FIND_DELAY_MS = 600;
     private static final long REOPEN_FIND_RETRY_MS = 500;
     private static final int REOPEN_FIND_TRIES = 4;
     /** Po opätovnom otvorení chvíľu nehľadáme reklamu (stará môže ešte svietiť v miniprehrávači). */
-    private static final long REOPEN_GRACE_MS = 2000;
+    private static final long REOPEN_GRACE_MS = 800;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable scanTask = () -> {
@@ -69,6 +69,12 @@ public class SkipAdService extends AccessibilityService {
         scan();
     };
     private final Runnable trailingScanTask = this::scan;
+    /** V úvode videa kontrolujeme pravidelne – nečakáme, kým YouTube pošle udalosť. */
+    private static final long START_POLL_MS = 300;
+    private final Runnable pollTask = this::scan;
+    /** Na celej obrazovke nikdy nestláčame Späť (zrušilo by celú obrazovku) – len preskakujeme. */
+    private static final float FULLSCREEN_MIN_HEIGHT_FRACTION = 0.85f;
+    private boolean fullscreenLogged;
 
     private boolean scanScheduled;
     private long lastScanAt;
@@ -88,7 +94,7 @@ public class SkipAdService extends AccessibilityService {
     private static final int MINI_CLOSE_TRIES = 5;
     private static final long MINI_CLOSE_RETRY_MS = 400;
     /** Po zavretí miniprehrávača počkáme, kým zmizne, a až potom ťukneme na dlaždicu. */
-    private static final long AFTER_MINI_CLOSE_MS = 700;
+    private static final long AFTER_MINI_CLOSE_MS = 500;
     /**
      * Niekedy (napr. pri videách „Mix“) prvé Späť prehrávač nezmenší – zavrie len niečo iné.
      * Ak je prehrávač po chvíli stále na celej obrazovke, stlačíme Späť znova.
@@ -144,6 +150,8 @@ public class SkipAdService extends AccessibilityService {
         // Preskakujeme len reklamy počas behu videa (alebo keď už znova otvoriť nejde).
         if (reopenInProgress) return;
         if (inStartPhase(now)) {
+            handler.removeCallbacks(pollTask);
+            handler.postDelayed(pollTask, START_POLL_MS);
             if (now - reopenedAt < REOPEN_GRACE_MS) return;
             if (maybeReopen(now)) return;
         }
@@ -159,7 +167,8 @@ public class SkipAdService extends AccessibilityService {
             }
             if (skip == null) continue;
 
-            Log.d(TAG, "Skip tlačidlo: startPhase=" + inStartPhase(now)
+            Log.d(TAG, "Skip tlačidlo: celáObrazovka=" + isFullscreen()
+                    + " startPhase=" + inStartPhase(now)
                     + " prehrávač=" + onWatchPage + " názov=" + tileTitle
                     + " odOtvorenia=" + (now - watchOpenedAt) + "ms"
                     + " pokusy=" + reopenAttempts
@@ -233,11 +242,36 @@ public class SkipAdService extends AccessibilityService {
                 reopenAttempts = 0; // video otvoril používateľ → počítame odznova
                 tileTitle = null;
             }
-            Log.i(TAG, "Prehrávač otvorený (" + (own ? "náš pokus " + reopenAttempts : "nové video")
+            fullscreenLogged = false;
+            Log.i(TAG, "Prehrávač otvorený (celáObrazovka=" + isFullscreen() + ", " + (own ? "náš pokus " + reopenAttempts : "nové video")
                     + ", dlaždíc v pamäti " + lastTiles.size() + ")");
         } catch (RuntimeException e) {
             Log.w(TAG, "Chyba pri sledovaní navigácie", e);
         }
+    }
+
+    /** Prehrávač na celej obrazovke: watch_player takmer na celú výšku, alebo viditeľný fullscreen kontajner. */
+    private boolean isFullscreen() {
+        try {
+            for (AccessibilityNodeInfo root : youtubeRoots()) {
+                Rect screen = new Rect();
+                root.getBoundsInScreen(screen);
+                if (screen.isEmpty()) continue;
+                for (String id : new String[]{"watch_player", "fullscreen_mode_container"}) {
+                    List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(YOUTUBE + ":id/" + id);
+                    if (nodes == null) continue;
+                    for (AccessibilityNodeInfo n : nodes) {
+                        if (!n.isVisibleToUser()) continue;
+                        Rect b = new Rect();
+                        n.getBoundsInScreen(b);
+                        if (b.height() >= screen.height() * FULLSCREEN_MIN_HEIGHT_FRACTION) return true;
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Chyba pri zisťovaní celej obrazovky", e);
+        }
+        return false;
     }
 
     /** Viditeľné uzly watch_player v plnej veľkosti. */
@@ -351,6 +385,12 @@ public class SkipAdService extends AccessibilityService {
             Log.w(TAG, "Chyba pri hľadaní reklamy", e);
         }
         if (adNode == null) return false;
+
+        if (isFullscreen()) {
+            if (!fullscreenLogged) Log.i(TAG, "Reklama na celej obrazovke – Späť nestláčam, len preskočím");
+            fullscreenLogged = true;
+            return false;
+        }
 
         if (tileTitle == null) {
             for (AccessibilityNodeInfo root : roots) {

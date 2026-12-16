@@ -10,8 +10,8 @@ android {
         applicationId = "sk.adskipper.v13" // na tablete vedľa 1.0 a 1.1
         minSdk = 24
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.3.3"
+        versionCode = 8
+        versionName = "1.3.4"
     }
 
     buildTypes {
