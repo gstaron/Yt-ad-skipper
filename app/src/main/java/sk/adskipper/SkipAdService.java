@@ -89,6 +89,12 @@ public class SkipAdService extends AccessibilityService {
     private static final long MINI_CLOSE_RETRY_MS = 400;
     /** Po zavretí miniprehrávača počkáme, kým zmizne, a až potom ťukneme na dlaždicu. */
     private static final long AFTER_MINI_CLOSE_MS = 700;
+    /**
+     * Niekedy (napr. pri videách „Mix“) prvé Späť prehrávač nezmenší – zavrie len niečo iné.
+     * Ak je prehrávač po chvíli stále na celej obrazovke, stlačíme Späť znova.
+     */
+    private static final int EXTRA_BACK_PRESSES = 2;
+    private int extraBacksLeft;
 
     @Override
     protected void onServiceConnected() {
@@ -371,6 +377,7 @@ public class SkipAdService extends AccessibilityService {
         }
         findTriesLeft = REOPEN_FIND_TRIES;
         closeTriesLeft = MINI_CLOSE_TRIES;
+        extraBacksLeft = EXTRA_BACK_PRESSES;
         miniPlayerHandled = false;
         handler.postDelayed(findTileTask, REOPEN_FIND_DELAY_MS);
         return true;
@@ -418,12 +425,32 @@ public class SkipAdService extends AccessibilityService {
         return false;
     }
 
+    private boolean playerStillFull() {
+        try {
+            for (AccessibilityNodeInfo root : youtubeRoots()) {
+                if (!fullPlayers(root).isEmpty()) return true;
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Chyba pri kontrole prehrávača", e);
+        }
+        return false;
+    }
+
     /** Po stlačení Späť zavrie miniprehrávač, nájde dlaždicu s tým istým názvom a ťukne na ňu. */
     private void findAndOpenTile() {
         if (!miniPlayerHandled) {
             if (closeMiniPlayer()) {
                 miniPlayerHandled = true;
                 handler.postDelayed(findTileTask, AFTER_MINI_CLOSE_MS);
+                return;
+            }
+            // Po ~1,3 s by už mal byť prehrávač zmenšený; ak nie je, Späť nezabralo.
+            if (closeTriesLeft <= MINI_CLOSE_TRIES - 2 && extraBacksLeft > 0 && playerStillFull()
+                    && performGlobalAction(GLOBAL_ACTION_BACK)) {
+                extraBacksLeft--;
+                closeTriesLeft = MINI_CLOSE_TRIES;
+                Log.i(TAG, "Prehrávač je stále na celej obrazovke → ešte raz Späť");
+                handler.postDelayed(findTileTask, REOPEN_FIND_DELAY_MS);
                 return;
             }
             if (--closeTriesLeft > 0) {
