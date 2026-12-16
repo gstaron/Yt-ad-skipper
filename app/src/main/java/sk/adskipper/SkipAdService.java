@@ -144,6 +144,7 @@ public class SkipAdService extends AccessibilityService {
         lastScanAt = now;
         if (!Prefs.isEnabled(this)) return;
         trackNavigation(now);
+        trackFullscreen();
         if (now - lastClickAt < CLICK_COOLDOWN_MS) return;
 
         // Úvod videa: reklamu nepreskakujeme, video zavrieme a otvoríme znova.
@@ -167,7 +168,7 @@ public class SkipAdService extends AccessibilityService {
             }
             if (skip == null) continue;
 
-            boolean wasFullscreen = isFullscreen();
+            boolean wasFullscreen = isFullscreen() || contentFullscreen;
             Log.d(TAG, "Skip tlačidlo: celáObrazovka=" + wasFullscreen
                     + " startPhase=" + inStartPhase(now)
                     + " prehrávač=" + onWatchPage + " názov=" + tileTitle
@@ -757,6 +758,34 @@ public class SkipAdService extends AccessibilityService {
     private static final long RESTORE_FULLSCREEN_STEP_MS = 600;
     private final Runnable restoreFullscreenTask = this::restoreFullscreen;
     private int fullscreenStep;
+    /** Bolo video na celej obrazovke naposledy, keď nebežala reklama? (YouTube ju môže zrušiť už pri začiatku reklamy.) */
+    private boolean contentFullscreen;
+    private Boolean loggedFullscreen;
+
+    /** Sleduje celú obrazovku mimo reklamy; každú zmenu zapíše do logu. */
+    private void trackFullscreen() {
+        if (!onWatchPage) {
+            contentFullscreen = false;
+            loggedFullscreen = null;
+            return;
+        }
+        boolean fs = isFullscreen();
+        boolean ad = false;
+        try {
+            for (AccessibilityNodeInfo root : youtubeRoots()) {
+                for (AccessibilityNodeInfo player : fullPlayers(root)) {
+                    if (findAdIndicator(player) != null) ad = true;
+                }
+            }
+        } catch (RuntimeException e) {
+            return;
+        }
+        if (loggedFullscreen == null || loggedFullscreen != fs) {
+            Log.i(TAG, "Celá obrazovka " + (fs ? "ZAP" : "VYP") + (ad ? " (počas reklamy)" : ""));
+            loggedFullscreen = fs;
+        }
+        if (!ad) contentFullscreen = fs;
+    }
 
     /** Popisy tlačidla, ktoré zapne celú obrazovku (po normalizácii). */
     private static final Set<String> ENTER_FULLSCREEN_LABELS = new HashSet<>(Arrays.asList(
