@@ -167,7 +167,8 @@ public class SkipAdService extends AccessibilityService {
             }
             if (skip == null) continue;
 
-            Log.d(TAG, "Skip tlačidlo: celáObrazovka=" + isFullscreen()
+            boolean wasFullscreen = isFullscreen();
+            Log.d(TAG, "Skip tlačidlo: celáObrazovka=" + wasFullscreen
                     + " startPhase=" + inStartPhase(now)
                     + " prehrávač=" + onWatchPage + " názov=" + tileTitle
                     + " odOtvorenia=" + (now - watchOpenedAt) + "ms"
@@ -177,6 +178,12 @@ public class SkipAdService extends AccessibilityService {
             if (click(root, skip, retry)) {
                 lastClickAt = SystemClock.uptimeMillis();
                 onSkipped();
+                if (wasFullscreen) {
+                    // YouTube po preskočení zruší celú obrazovku – vrátime ju.
+                    fullscreenStep = 0;
+                    handler.removeCallbacks(restoreFullscreenTask);
+                    handler.postDelayed(restoreFullscreenTask, RESTORE_FULLSCREEN_DELAY_MS);
+                }
                 return;
             }
         }
@@ -740,6 +747,109 @@ public class SkipAdService extends AccessibilityService {
     private static String trim(CharSequence s) {
         String v = s.toString().replace('\n', ' ');
         return v.length() > 150 ? v.substring(0, 150) + "…" : v;
+    }
+
+    // ------------------------------------------------------------------
+    // Návrat na celú obrazovku po preskočení reklamy.
+    // ------------------------------------------------------------------
+
+    private static final long RESTORE_FULLSCREEN_DELAY_MS = 1000;
+    private static final long RESTORE_FULLSCREEN_STEP_MS = 600;
+    private final Runnable restoreFullscreenTask = this::restoreFullscreen;
+    private int fullscreenStep;
+
+    /** Popisy tlačidla, ktoré zapne celú obrazovku (po normalizácii). */
+    private static final Set<String> ENTER_FULLSCREEN_LABELS = new HashSet<>(Arrays.asList(
+            "enter full screen", "enter fullscreen", "full screen", "fullscreen",
+            "celá obrazovka", "zapnúť celú obrazovku", "režim celej obrazovky",
+            "celá obrazovka zapnutá", "na celou obrazovku", "celá obrazovka (f)", "full screen (f)"
+    ));
+
+    /** Krok 0: tlačidlo, krok 1: ukázať ovládanie a znova tlačidlo, krok 2: potiahnuť po videu nahor. */
+    private void restoreFullscreen() {
+        if (isFullscreen()) {
+            Log.i(TAG, fullscreenStep == 0 ? "Celá obrazovka zostala zapnutá"
+                    : "Celá obrazovka obnovená (krok " + fullscreenStep + ")");
+            return;
+        }
+        if (!onWatchPage || fullscreenStep > 2) {
+            if (fullscreenStep > 2) Log.i(TAG, "Celú obrazovku sa nepodarilo obnoviť");
+            return;
+        }
+        try {
+            boolean done = false;
+            if (fullscreenStep <= 1) done = clickFullscreenButton();
+            if (!done && fullscreenStep == 1) done = showControls();
+            if (!done && fullscreenStep == 2) done = swipeUpOnPlayer();
+            Log.i(TAG, "Obnovujem celú obrazovku – krok " + fullscreenStep + (done ? "" : " (nič nenájdené)"));
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Chyba pri obnove celej obrazovky", e);
+        }
+        fullscreenStep++;
+        handler.postDelayed(restoreFullscreenTask, RESTORE_FULLSCREEN_STEP_MS);
+    }
+
+    private boolean clickFullscreenButton() {
+        for (AccessibilityNodeInfo root : youtubeRoots()) {
+            ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+            queue.add(root);
+            int visited = 0;
+            while (!queue.isEmpty() && visited++ < MAX_NODES) {
+                AccessibilityNodeInfo node = queue.poll();
+                CharSequence desc = node.getContentDescription();
+                String id = node.getViewIdResourceName();
+                boolean byDesc = desc != null && desc.length() <= 40
+                        && ENTER_FULLSCREEN_LABELS.contains(SkipMatcher.normalize(desc.toString()));
+                boolean byId = id != null && id.endsWith(":id/fullscreen_button");
+                if ((byDesc || byId) && node.isVisibleToUser()) {
+                    AccessibilityNodeInfo target = node;
+                    for (int i = 0; i < 3 && target != null && !target.isClickable(); i++) {
+                        target = target.getParent();
+                    }
+                    if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        Log.i(TAG, "Ťukám na tlačidlo celej obrazovky " + describe(node));
+                        return true;
+                    }
+                }
+                for (int i = 0; i < node.getChildCount(); i++) {
+                    AccessibilityNodeInfo child = node.getChild(i);
+                    if (child != null) queue.add(child);
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Ťuknutie na prehrávač zobrazí ovládacie prvky (aj tlačidlo celej obrazovky). */
+    private boolean showControls() {
+        for (AccessibilityNodeInfo root : youtubeRoots()) {
+            List<AccessibilityNodeInfo> overlays =
+                    root.findAccessibilityNodeInfosByViewId(YOUTUBE + ":id/player_overlays");
+            if (overlays == null) continue;
+            for (AccessibilityNodeInfo o : overlays) {
+                if (o.isVisibleToUser() && o.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+            }
+        }
+        return false;
+    }
+
+    /** V YouTube potiahnutie po videu nahor zapne celú obrazovku. */
+    private boolean swipeUpOnPlayer() {
+        for (AccessibilityNodeInfo root : youtubeRoots()) {
+            for (AccessibilityNodeInfo player : fullPlayers(root)) {
+                Rect b = new Rect();
+                player.getBoundsInScreen(b);
+                if (b.isEmpty() || b.left < 0 || b.top < 0) continue;
+                Path path = new Path();
+                path.moveTo(b.centerX(), b.top + b.height() * 0.7f);
+                path.lineTo(b.centerX(), b.top + b.height() * 0.2f);
+                GestureDescription gesture = new GestureDescription.Builder()
+                        .addStroke(new GestureDescription.StrokeDescription(path, 0, 250))
+                        .build();
+                return dispatchGesture(gesture, null, null);
+            }
+        }
+        return false;
     }
 
     private void onSkipped() {
