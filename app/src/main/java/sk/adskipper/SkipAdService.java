@@ -186,8 +186,9 @@ public class SkipAdService extends AccessibilityService {
     // zoznam (dlaždice) a prehrávač (watch_player) a video spárujeme podľa názvu.
     // ------------------------------------------------------------------
 
-    /** Plný prehrávač: takmer celá šírka a aspoň takáto časť výšky (miniprehrávač nie). */
-    private static final float WATCH_MIN_WIDTH_FRACTION = 0.9f;
+    /** Plný prehrávač: aspoň polovica šírky a aspoň takáto časť výšky (miniprehrávač nie). */
+    // Na šírku zaberá prehrávač ~70 % šírky (vpravo súvisiace videá); miniprehrávač ~30 %.
+    private static final float WATCH_MIN_WIDTH_FRACTION = 0.5f;
     private static final float WATCH_MIN_HEIGHT_FRACTION = 0.2f;
     private static final int MAX_REMEMBERED_TILES = 40;
     /** Prehrávač otvorený do tohto času po našom ťuknutí je náš pokus, nie nové video. */
