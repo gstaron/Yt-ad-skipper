@@ -772,6 +772,15 @@ public class SkipAdService extends AccessibilityService {
     private long lastTapAt = -100_000;
     private Boolean loggedFullscreen;
 
+    private static final long FULLSCREEN_LOST_CHECK_MS = 1500;
+    /** Diagnostika: celá obrazovka sa vypla bez rozpoznanej reklamy – čo je v prehrávači? */
+    private final Runnable fullscreenLostTask = () -> {
+        if (!onWatchPage || isFullscreen()) return;
+        boolean ad = adShowing();
+        Log.d(TAG, "Celá obrazovka vypnutá, o chvíľu reklama=" + ad + (ad ? "" : ", uzly prehrávača:"));
+        if (!ad) logPlayerNodes();
+    };
+
     private void scheduleRestore() {
         fullscreenStep = 0;
         handler.removeCallbacks(restoreFullscreenTask);
@@ -810,6 +819,10 @@ public class SkipAdService extends AccessibilityService {
         boolean ad = adShowing();
         if (loggedFullscreen == null || loggedFullscreen != fs) {
             Log.i(TAG, "Celá obrazovka " + (fs ? "ZAP" : "VYP") + (ad ? " (počas reklamy)" : ""));
+            if (Boolean.TRUE.equals(loggedFullscreen) && !fs && !ad) {
+                handler.removeCallbacks(fullscreenLostTask);
+                handler.postDelayed(fullscreenLostTask, FULLSCREEN_LOST_CHECK_MS);
+            }
             loggedFullscreen = fs;
         }
         if (fs && !ad) lastContentFullscreenAt = now;
