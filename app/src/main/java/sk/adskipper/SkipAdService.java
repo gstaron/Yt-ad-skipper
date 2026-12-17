@@ -4,6 +4,8 @@ import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.graphics.Region;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -38,14 +40,12 @@ public class SkipAdService extends AccessibilityService {
     private static final long MIN_SCAN_INTERVAL_MS = 200;
     /** Ešte jedno prehľadanie chvíľu po poslednej zmene (tlačidlo sa môže objaviť animáciou). */
     private static final long TRAILING_SCAN_DELAY_MS = 700;
-    /** Po ťuknutí chvíľu počkáme, nech YouTube stihne reklamu zavrieť. */
-    private static final long CLICK_COOLDOWN_MS = 1500;
-    /** Ak tlačidlo po ťuknutí stále svieti, ďalší pokus spravíme gestom (fyzické ťuknutie). */
-    private static final long RETRY_WINDOW_MS = 6000;
-    /** Ťuknutia v rámci tohto okna rátame ako jednu reklamu. */
-    private static final long SAME_AD_WINDOW_MS = 8000;
     /** Poistka proti obrovským stromom. */
     private static final int MAX_NODES = 3000;
+    /** Koľko prvkov vnútri tlačidla prezrieme pri hľadaní odpočítavania. */
+    private static final int MAX_BUTTON_NODES = 40;
+    /** O koľko úrovní vyššie môže byť klikateľný prvok, ktorému text tlačidla patrí. */
+    private static final int MAX_PARENT_STEPS = 4;
     /** Ťukáme len na malé prvky – nikdy nie na celý prehrávač (to by otvorilo reklamu). */
     private static final float MAX_WIDTH_FRACTION = 0.6f;
     private static final float MAX_HEIGHT_FRACTION = 0.35f;
@@ -76,10 +76,14 @@ public class SkipAdService extends AccessibilityService {
     private static final float FULLSCREEN_MIN_HEIGHT_FRACTION = 0.85f;
     private boolean fullscreenLogged;
 
+    /** Kontrola po ťuknutí – prebehne, aj keď YouTube medzitým nepošle žiadnu udalosť. */
+    private final Runnable followUpTask = this::scan;
+    private final TapTracker tracker = new TapTracker();
+
     private boolean scanScheduled;
     private long lastScanAt;
-    private long lastClickAt = -CLICK_COOLDOWN_MS;
-    private long lastCountedAt = -SAME_AD_WINDOW_MS;
+    /** Dôvody odmietnutia, ktoré sme od poslednej preskočenej reklamy už zapísali do logu. */
+    private final Set<String> loggedRejections = new HashSet<>();
 
     /** Názov videa (začiatok popisu dlaždice), ktoré otvárame znova. */
     private String tileTitle;
@@ -142,10 +146,17 @@ public class SkipAdService extends AccessibilityService {
     private void scan() {
         long now = SystemClock.uptimeMillis();
         lastScanAt = now;
-        if (!Prefs.isEnabled(this)) return;
+        if (!Prefs.isEnabled(this)) {
+            tracker.reset();
+            return;
+        }
         trackNavigation(now);
         trackFullscreen();
-        if (now - lastClickAt < CLICK_COOLDOWN_MS) return;
+        long settle = tracker.settleRemaining(now);
+        if (settle > 0) {
+            scheduleFollowUp(settle);
+            return;
+        }
 
         // Úvod videa: reklamu nepreskakujeme, video zavrieme a otvoríme znova.
         // Preskakujeme len reklamy počas behu videa (alebo keď už znova otvoriť nejde).
@@ -157,38 +168,51 @@ public class SkipAdService extends AccessibilityService {
             if (maybeReopen(now)) return;
         }
 
-        for (AccessibilityNodeInfo root : targetRoots()) {
-            AccessibilityNodeInfo skip;
+        List<TargetWindow> windows = targetWindows();
+        if (windows.isEmpty()) return; // YouTube nie je na obrazovke – nevieme, či tlačidlo zmizlo
+
+        boolean buttonGone = true;
+        for (TargetWindow window : windows) {
             try {
-                skip = findSkipNode(root);
+                for (Candidate candidate : findCandidates(window.root)) {
+                    buttonGone = false;
+                    long wait = tracker.retryRemaining(now);
+                    if (wait > 0) {
+                        scheduleFollowUp(wait);
+                        return;
+                    }
+                    rememberFullscreenAtSkip(now);
+                    if (tap(window, candidate, tracker.preferGesture())) {
+                        tracker.onTap(SystemClock.uptimeMillis());
+                        scheduleFollowUp(TapTracker.SETTLE_MS);
+                        return;
+                    }
+                }
             } catch (RuntimeException e) {
                 // Strom sa môže počas prehľadávania zmeniť – skúsime pri ďalšej udalosti.
                 Log.w(TAG, "Chyba pri prehľadávaní", e);
-                continue;
-            }
-            if (skip == null) continue;
-
-            boolean wasFullscreen = isFullscreen() || fullscreenBeforeAd
-                    || now - lastContentFullscreenAt <= FULLSCREEN_MEMORY_MS;
-            Log.d(TAG, "Skip tlačidlo: celáObrazovka=" + wasFullscreen
-                    + " startPhase=" + inStartPhase(now)
-                    + " prehrávač=" + onWatchPage + " názov=" + tileTitle
-                    + " odOtvorenia=" + (now - watchOpenedAt) + "ms"
-                    + " pokusy=" + reopenAttempts
-                    + " reopenPref=" + Prefs.reopenOnAd(this));
-            boolean retry = now - lastClickAt < RETRY_WINDOW_MS;
-            if (click(root, skip, retry)) {
-                lastClickAt = SystemClock.uptimeMillis();
-                onSkipped();
-                if (wasFullscreen) {
-                    // Celú obrazovku vrátime, keď reklama zmizne (trackFullscreen). Ak sme reklamu
-                    // v prehrávači nerozpoznali, prechod „reklama skončila“ nepríde – spustíme to hneď.
-                    fullscreenBeforeAd = true;
-                    if (!adActive) scheduleRestore();
-                }
-                return;
+                buttonGone = false;
             }
         }
+        if (buttonGone && tracker.onButtonGone(now)) onSkipped();
+    }
+
+    /** Pred ťuknutím na Skip: bolo video pred reklamou na celej obrazovke? Po reklame ju vrátime. */
+    private void rememberFullscreenAtSkip(long now) {
+        boolean wasFullscreen = isFullscreen() || fullscreenBeforeAd
+                || now - lastContentFullscreenAt <= FULLSCREEN_MEMORY_MS;
+        Log.d(TAG, "Skip tlačidlo: celáObrazovka=" + wasFullscreen
+                + " startPhase=" + inStartPhase(now)
+                + " prehrávač=" + onWatchPage + " názov=" + tileTitle
+                + " odOtvorenia=" + (now - watchOpenedAt) + "ms"
+                + " pokusy=" + reopenAttempts
+                + " reopenPref=" + Prefs.reopenOnAd(this));
+        if (wasFullscreen) fullscreenBeforeAd = true;
+    }
+
+    private void scheduleFollowUp(long delayMs) {
+        handler.removeCallbacks(followUpTask);
+        handler.postDelayed(followUpTask, delayMs);
     }
 
     /** Sme ešte v úvode videa, keď sa oplatí skúsiť ho otvoriť znova? */
@@ -592,20 +616,30 @@ public class SkipAdService extends AccessibilityService {
         return null;
     }
 
-    private List<AccessibilityNodeInfo> targetRoots() {
-        List<AccessibilityNodeInfo> roots = new ArrayList<>();
+    private List<TargetWindow> targetWindows() {
+        List<TargetWindow> result = new ArrayList<>();
         try {
             for (AccessibilityWindowInfo window : getWindows()) {
                 AccessibilityNodeInfo root = window.getRoot();
-                if (root != null && isTarget(root.getPackageName())) roots.add(root);
+                if (root != null && isTarget(root.getPackageName())) {
+                    result.add(new TargetWindow(window.getId(), root));
+                }
             }
         } catch (RuntimeException e) {
             Log.w(TAG, "getWindows zlyhalo", e);
         }
-        if (roots.isEmpty()) {
+        if (result.isEmpty()) {
             AccessibilityNodeInfo root = getRootInActiveWindow();
-            if (root != null && isTarget(root.getPackageName())) roots.add(root);
+            if (root != null && isTarget(root.getPackageName())) {
+                result.add(new TargetWindow(root.getWindowId(), root));
+            }
         }
+        return result;
+    }
+
+    private List<AccessibilityNodeInfo> targetRoots() {
+        List<AccessibilityNodeInfo> roots = new ArrayList<>();
+        for (TargetWindow window : targetWindows()) roots.add(window.root);
         return roots;
     }
 
@@ -613,75 +647,153 @@ public class SkipAdService extends AccessibilityService {
         return pkg != null && TARGET_PACKAGES.contains(pkg.toString());
     }
 
-    private static AccessibilityNodeInfo findSkipNode(AccessibilityNodeInfo root) {
+    /** Všetky tlačidlá, na ktoré sa dá bezpečne ťuknúť, od najistejšieho. */
+    private List<Candidate> findCandidates(AccessibilityNodeInfo root) {
+        List<Candidate> result = new ArrayList<>();
+        Rect screen = new Rect();
+        root.getBoundsInScreen(screen);
+
         // 1) Rýchla cesta – známe ID tlačidla.
         String pkg = root.getPackageName().toString();
         for (String id : SkipMatcher.KNOWN_VIEW_IDS) {
             List<AccessibilityNodeInfo> found = root.findAccessibilityNodeInfosByViewId(pkg + ":id/" + id);
             if (found == null) continue;
-            for (AccessibilityNodeInfo node : found) {
-                if (isUsable(node)) return node;
-            }
+            for (AccessibilityNodeInfo node : found) addIfUsable(result, node, screen);
         }
+        if (!result.isEmpty()) return result;
 
         // 2) Prehľadanie stromu – podľa ID obsahujúceho „skip_ad“ alebo podľa textu tlačidla.
-        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
-        queue.add(root);
+        List<Visit> labelled = new ArrayList<>();
+        boolean adShowing = false;
+        ArrayDeque<Visit> queue = new ArrayDeque<>();
+        queue.add(new Visit(root, false));
         int visited = 0;
         while (!queue.isEmpty() && visited++ < MAX_NODES) {
-            AccessibilityNodeInfo node = queue.poll();
-            if (isSkipCandidate(node) && isUsable(node)) return node;
+            Visit visit = queue.poll();
+            AccessibilityNodeInfo node = visit.node;
+            String id = node.getViewIdResourceName();
+            if (SkipMatcher.isSkipViewId(id)) {
+                addIfUsable(result, node, screen);
+            } else if (SkipMatcher.isSkipLabel(node.getText())
+                    || SkipMatcher.isSkipLabel(node.getContentDescription())) {
+                labelled.add(visit);
+            }
+            if (SkipMatcher.isAdMarkerId(id) && node.isVisibleToUser()) adShowing = true;
+
+            boolean inPlayer = visit.inPlayer || SkipMatcher.isPlayerId(id);
             for (int i = 0; i < node.getChildCount(); i++) {
                 AccessibilityNodeInfo child = node.getChild(i);
-                if (child != null) queue.add(child);
+                if (child != null) queue.add(new Visit(child, inPlayer));
             }
         }
-        return null;
+        // Či beží reklama, vieme až po prejdení celého stromu.
+        for (Visit visit : labelled) {
+            AccessibilityNodeInfo node = visit.node;
+            if (SkipMatcher.isSkipLabelInContext(node.getText(), visit.inPlayer, adShowing)
+                    || SkipMatcher.isSkipLabelInContext(node.getContentDescription(), visit.inPlayer, adShowing)) {
+                addIfUsable(result, node, screen);
+            }
+        }
+        return result;
     }
 
-    private static boolean isSkipCandidate(AccessibilityNodeInfo node) {
-        return SkipMatcher.isSkipViewId(node.getViewIdResourceName())
-                || SkipMatcher.isSkipLabel(node.getText())
-                || SkipMatcher.isSkipLabel(node.getContentDescription());
+    private void addIfUsable(List<Candidate> result, AccessibilityNodeInfo node, Rect screen) {
+        if (!node.isVisibleToUser() || !node.isEnabled() || node.isEditable()) return;
+
+        AccessibilityNodeInfo target = node;
+        for (int i = 0; i < MAX_PARENT_STEPS && target != null && !target.isClickable(); i++) {
+            target = target.getParent();
+        }
+        if (target == null || !target.isClickable()) {
+            logRejection("nie je klikateľné", node);
+        } else if (!isSmall(target, screen)) {
+            // Dotyk by dostal veľký prvok (napr. celý prehrávač) a otvoril by reklamu.
+            logRejection("klikateľný prvok je príliš veľký", node);
+        } else if (hasCountdown(node) || hasDigit(target)) {
+            logRejection("ešte beží odpočítavanie", node);
+        } else {
+            result.add(new Candidate(node, target));
+        }
     }
 
-    /** Viditeľné, povolené a bez odpočítavania (číslice = ešte sa nedá preskočiť). */
-    private static boolean isUsable(AccessibilityNodeInfo node) {
-        return node.isVisibleToUser()
-                && node.isEnabled()
-                && !SkipMatcher.containsDigit(node.getText())
-                && !SkipMatcher.containsDigit(node.getContentDescription());
+    /** Číslica v tlačidle alebo v čomkoľvek viditeľnom vnútri neho = ešte sa nedá preskočiť. */
+    private static boolean hasCountdown(AccessibilityNodeInfo button) {
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(button);
+        int visited = 0;
+        while (!queue.isEmpty() && visited++ < MAX_BUTTON_NODES) {
+            AccessibilityNodeInfo node = queue.poll();
+            // „Reklama 1 z 2“ nie je odpočítavanie.
+            if (SkipMatcher.isAdMarkerId(node.getViewIdResourceName())) continue;
+            if (hasDigit(node)) return true;
+            for (int i = 0; i < node.getChildCount(); i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child != null && child.isVisibleToUser()) queue.add(child);
+            }
+        }
+        return false;
     }
 
-    private boolean click(AccessibilityNodeInfo root, AccessibilityNodeInfo node, boolean preferGesture) {
+    private static boolean hasDigit(AccessibilityNodeInfo node) {
+        return SkipMatcher.containsDigit(node.getText())
+                || SkipMatcher.containsDigit(node.getContentDescription());
+    }
+
+    private boolean tap(TargetWindow window, Candidate candidate, boolean preferGesture) {
+        if (preferGesture) return tapByGesture(window, candidate) || tapByAction(candidate);
+        return tapByAction(candidate) || tapByGesture(window, candidate);
+    }
+
+    private boolean tapByAction(Candidate candidate) {
+        if (!candidate.target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return false;
+        Log.i(TAG, "Ťuknutie (ACTION_CLICK) " + describe(candidate.node));
+        return true;
+    }
+
+    private boolean tapByGesture(TargetWindow window, Candidate candidate) {
+        Rect bounds = new Rect();
+        candidate.node.getBoundsInScreen(bounds);
         Rect screen = new Rect();
-        root.getBoundsInScreen(screen);
-
-        if (!preferGesture) {
-            AccessibilityNodeInfo target = node;
-            for (int i = 0; i < 4 && target != null && !target.isClickable(); i++) {
-                target = target.getParent();
-            }
-            if (target != null && target.isClickable() && isSmall(target, screen)
-                    && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                Log.i(TAG, "Preskočené (ACTION_CLICK) " + describe(node));
-                return true;
-            }
-        }
-
-        if (!isSmall(node, screen)) return false;
-        Rect b = new Rect();
-        node.getBoundsInScreen(b);
-        if (b.isEmpty()) return false;
+        window.root.getBoundsInScreen(screen);
+        int x = bounds.centerX();
+        int y = bounds.centerY();
+        // Záporné súradnice by zhodili službu (StrokeDescription vyhodí výnimku).
+        if (bounds.isEmpty() || x < 0 || y < 0 || !screen.contains(x, y)) return false;
+        if (!isOnTop(window.id, x, y)) return false;
 
         Path path = new Path();
-        path.moveTo(b.exactCenterX(), b.exactCenterY());
+        path.moveTo(x, y);
         GestureDescription gesture = new GestureDescription.Builder()
                 .addStroke(new GestureDescription.StrokeDescription(path, 0, 60))
                 .build();
-        boolean ok = dispatchGesture(gesture, null, null);
-        Log.i(TAG, "Preskočené (gesto, ok=" + ok + ") " + describe(node));
-        return ok;
+        if (!dispatchGesture(gesture, null, null)) return false;
+        Log.i(TAG, "Ťuknutie (gesto) " + describe(candidate.node));
+        return true;
+    }
+
+    /** Gesto dostane to, čo je navrchu – overíme, že okno YouTube na danom mieste nič neprekrýva. */
+    private boolean isOnTop(int windowId, int x, int y) {
+        List<AccessibilityWindowInfo> windows = getWindows();
+        AccessibilityWindowInfo own = null;
+        for (AccessibilityWindowInfo window : windows) {
+            if (window.getId() == windowId) own = window;
+        }
+        if (own == null) return false;
+        for (AccessibilityWindowInfo window : windows) {
+            if (window.getLayer() > own.getLayer() && covers(window, x, y)) return false;
+        }
+        return true;
+    }
+
+    private static boolean covers(AccessibilityWindowInfo window, int x, int y) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Region region = new Region();
+            window.getRegionInScreen(region);
+            return region.contains(x, y);
+        }
+        Rect bounds = new Rect();
+        window.getBoundsInScreen(bounds);
+        return bounds.contains(x, y);
     }
 
     private static boolean isSmall(AccessibilityNodeInfo node, Rect screen) {
@@ -690,6 +802,12 @@ public class SkipAdService extends AccessibilityService {
         node.getBoundsInScreen(b);
         return b.width() <= screen.width() * MAX_WIDTH_FRACTION
                 && b.height() <= screen.height() * MAX_HEIGHT_FRACTION;
+    }
+
+    /** Každý dôvod zapíšeme raz za reklamu, aby sa log nezahltil. */
+    private void logRejection(String reason, AccessibilityNodeInfo node) {
+        String message = reason + " [id=" + node.getViewIdResourceName() + "]";
+        if (loggedRejections.add(message)) Log.i(TAG, "Neťukám: " + message);
     }
 
     private static String describe(AccessibilityNodeInfo node) {
@@ -1009,12 +1127,45 @@ public class SkipAdService extends AccessibilityService {
     }
 
     private void onSkipped() {
-        long now = SystemClock.uptimeMillis();
-        if (now - lastCountedAt < SAME_AD_WINDOW_MS) return; // opakovaný pokus na tú istú reklamu
-        lastCountedAt = now;
+        Log.i(TAG, "Preskočené – tlačidlo po ťuknutí zmizlo");
+        loggedRejections.clear();
         Prefs.incrementSkipCount(this);
         if (Prefs.showToast(this)) {
             Toast.makeText(this, R.string.toast_skipped, Toast.LENGTH_SHORT).show();
         }
+        // Ak sme reklamu v prehrávači nerozpoznali, prechod „reklama skončila“ nepríde – vrátime ju teraz.
+        if (fullscreenBeforeAd && !adActive) scheduleRestore();
     }
+
+    private static final class TargetWindow {
+        final int id;
+        final AccessibilityNodeInfo root;
+
+        TargetWindow(int id, AccessibilityNodeInfo root) {
+            this.id = id;
+            this.root = root;
+        }
+    }
+
+    /** Nájdené tlačidlo a klikateľný prvok, ktorému patrí (často ten istý). */
+    private static final class Candidate {
+        final AccessibilityNodeInfo node;
+        final AccessibilityNodeInfo target;
+
+        Candidate(AccessibilityNodeInfo node, AccessibilityNodeInfo target) {
+            this.node = node;
+            this.target = target;
+        }
+    }
+
+    private static final class Visit {
+        final AccessibilityNodeInfo node;
+        final boolean inPlayer;
+
+        Visit(AccessibilityNodeInfo node, boolean inPlayer) {
+            this.node = node;
+            this.inPlayer = inPlayer;
+        }
+    }
+
 }

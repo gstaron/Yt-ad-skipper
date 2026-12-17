@@ -26,26 +26,42 @@ final class SkipMatcher {
             "countdown", "count_down", "timer", "preskip", "pre_skip", "progress", "thumbnail", "image",
     };
 
-    /** Presné texty tlačidla (po normalizácii: malé písmená, bez šípok a ikon na okrajoch). */
-    private static final Set<String> LABELS = new HashSet<>(Arrays.asList(
+    /** Prvky, ktoré YouTube ukazuje iba počas reklamy (overené na zariadení). */
+    private static final Set<String> AD_MARKER_IDS = new HashSet<>(Arrays.asList(
+            "ad_progress_text", "ad_details_container_layout"
+    ));
+
+    /** Prehrávač – tlačidlo na preskočenie je vždy v ňom, nie vo vyhľadávaní, komentároch či chate. */
+    private static final Set<String> PLAYER_IDS = new HashSet<>(Arrays.asList(
+            "watch_player", "player_overlays"
+    ));
+
+    /** Texty, ktoré jednoznačne hovoria o reklame (po normalizácii: malé písmená, bez šípok a ikon). */
+    private static final Set<String> AD_LABELS = new HashSet<>(Arrays.asList(
             // angličtina
-            "skip", "skip ad", "skip ads", "skip survey",
+            "skip ad", "skip ads", "skip survey",
             // slovenčina
-            "preskočiť", "preskočiť reklamu", "preskočiť reklamy", "preskočiť prieskum",
+            "preskočiť reklamu", "preskočiť reklamy", "preskočiť prieskum",
             // čeština
-            "přeskočit", "přeskočit reklamu", "přeskočit reklamy", "přeskočit průzkum",
+            "přeskočit reklamu", "přeskočit reklamy", "přeskočit průzkum",
             // nemčina
-            "überspringen", "werbung überspringen", "anzeige überspringen", "anzeigen überspringen",
+            "werbung überspringen", "anzeige überspringen", "anzeigen überspringen",
             // maďarčina
-            "kihagyás", "hirdetés kihagyása", "hirdetések kihagyása",
+            "hirdetés kihagyása", "hirdetések kihagyása",
             // poľština
-            "pomiń", "pomiń reklamę", "pomiń reklamy",
+            "pomiń reklamę", "pomiń reklamy",
             // ukrajinčina / ruština
-            "пропустити", "пропустити рекламу", "пропустить", "пропустить рекламу",
+            "пропустити рекламу", "пропустить рекламу",
             // francúzština / španielčina / taliančina
-            "ignorer", "ignorer l'annonce", "ignorer les annonces", "passer l'annonce",
-            "omitir", "omitir anuncio", "omitir anuncios", "saltar anuncio",
-            "salta", "salta annuncio", "salta annunci"
+            "ignorer l'annonce", "ignorer les annonces", "passer l'annonce",
+            "omitir anuncio", "omitir anuncios", "saltar anuncio",
+            "salta annuncio", "salta annunci"
+    ));
+
+    /** Všeobecné slová – samy o sebe nestačia, môžu znamenať aj niečo iné než reklamu. */
+    private static final Set<String> GENERIC_LABELS = new HashSet<>(Arrays.asList(
+            "skip", "preskočiť", "přeskočit", "überspringen", "kihagyás", "pomiń",
+            "пропустити", "пропустить", "ignorer", "omitir", "salta"
     ));
 
     private SkipMatcher() {}
@@ -56,14 +72,38 @@ final class SkipMatcher {
         String raw = text.toString();
         if (raw.length() > 40 || containsDigit(raw)) return false; // „Preskočiť o 5 s“ ešte nie je tlačidlo
         String normalized = normalize(raw);
-        return !normalized.isEmpty() && LABELS.contains(normalized);
+        return AD_LABELS.contains(normalized) || GENERIC_LABELS.contains(normalized);
+    }
+
+    /**
+     * Smieme ťuknúť na prvok nájdený iba podľa textu? Text typu „Skip ad“ musí byť v prehrávači
+     * alebo počas reklamy, samotné „Skip“ musí spĺňať oboje.
+     */
+    static boolean isSkipLabelInContext(CharSequence text, boolean inPlayer, boolean adShowing) {
+        if (!isSkipLabel(text)) return false;
+        return AD_LABELS.contains(normalize(text.toString()))
+                ? inPlayer || adShowing
+                : inPlayer && adShowing;
+    }
+
+    static boolean isAdMarkerId(String resourceName) {
+        return AD_MARKER_IDS.contains(shortId(resourceName));
+    }
+
+    static boolean isPlayerId(String resourceName) {
+        return PLAYER_IDS.contains(shortId(resourceName));
+    }
+
+    /** „com.google.android.youtube:id/skip_ad_button“ → „skip_ad_button“ */
+    private static String shortId(String resourceName) {
+        if (resourceName == null) return "";
+        int idx = resourceName.indexOf(":id/");
+        return (idx >= 0 ? resourceName.substring(idx + 4) : resourceName).toLowerCase(Locale.ROOT);
     }
 
     /** Je resource ID (napr. „com.google.android.youtube:id/skip_ad_button“) tlačidlo na preskočenie? */
     static boolean isSkipViewId(String resourceName) {
-        if (resourceName == null || resourceName.isEmpty()) return false;
-        int idx = resourceName.indexOf(":id/");
-        String id = (idx >= 0 ? resourceName.substring(idx + 4) : resourceName).toLowerCase(Locale.ROOT);
+        String id = shortId(resourceName);
         for (String blocked : ID_BLOCKLIST) {
             if (id.contains(blocked)) return false;
         }

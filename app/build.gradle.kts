@@ -7,11 +7,11 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "sk.adskipper.v13" // na tablete vedľa 1.0 a 1.1
+        applicationId = "sk.adskipper"
         minSdk = 24
         targetSdk = 35
-        versionCode = 13
-        versionName = "1.3.9"
+        versionCode = 14
+        versionName = "1.4"
     }
 
     buildTypes {
