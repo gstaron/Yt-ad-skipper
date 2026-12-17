@@ -168,7 +168,8 @@ public class SkipAdService extends AccessibilityService {
             }
             if (skip == null) continue;
 
-            boolean wasFullscreen = isFullscreen() || contentFullscreen;
+            boolean wasFullscreen = isFullscreen() || fullscreenBeforeAd
+                    || now - lastContentFullscreenAt <= FULLSCREEN_MEMORY_MS;
             Log.d(TAG, "Skip tlačidlo: celáObrazovka=" + wasFullscreen
                     + " startPhase=" + inStartPhase(now)
                     + " prehrávač=" + onWatchPage + " názov=" + tileTitle
@@ -180,10 +181,10 @@ public class SkipAdService extends AccessibilityService {
                 lastClickAt = SystemClock.uptimeMillis();
                 onSkipped();
                 if (wasFullscreen) {
-                    // YouTube po preskočení zruší celú obrazovku – vrátime ju.
-                    fullscreenStep = 0;
-                    handler.removeCallbacks(restoreFullscreenTask);
-                    handler.postDelayed(restoreFullscreenTask, RESTORE_FULLSCREEN_DELAY_MS);
+                    // Celú obrazovku vrátime, keď reklama zmizne (trackFullscreen). Ak sme reklamu
+                    // v prehrávači nerozpoznali, prechod „reklama skončila“ nepríde – spustíme to hneď.
+                    fullscreenBeforeAd = true;
+                    if (!adActive) scheduleRestore();
                 }
                 return;
             }
@@ -394,7 +395,7 @@ public class SkipAdService extends AccessibilityService {
         }
         if (adNode == null) return false;
 
-        if (isFullscreen()) {
+        if (isFullscreen() || fullscreenBeforeAd) {
             if (!fullscreenLogged) Log.i(TAG, "Reklama na celej obrazovke – Späť nestláčam, len preskočím");
             fullscreenLogged = true;
             return false;
@@ -756,35 +757,71 @@ public class SkipAdService extends AccessibilityService {
 
     private static final long RESTORE_FULLSCREEN_DELAY_MS = 1000;
     private static final long RESTORE_FULLSCREEN_STEP_MS = 800;
+    /** YouTube zruší celú obrazovku niekedy skôr, než reklamu v prehrávači vidíme – toľko spätne to berieme. */
+    private static final long FULLSCREEN_MEMORY_MS = 3000;
+    /** Dve ťuknutia na video rýchlo po sebe by ho posunuli o 10 s – medzi nimi aspoň toľko. */
+    private static final long MIN_TAP_GAP_MS = 1500;
     private final Runnable restoreFullscreenTask = this::restoreFullscreen;
     private int fullscreenStep;
-    /** Bolo video na celej obrazovke naposledy, keď nebežala reklama? (YouTube ju môže zrušiť už pri začiatku reklamy.) */
-    private boolean contentFullscreen;
+    /** Kedy bolo video naposledy na celej obrazovke bez reklamy. */
+    private long lastContentFullscreenAt = -100_000;
+    /** Bolo video na celej obrazovke, keď začala reklama? Po reklame ju vrátime. */
+    private boolean fullscreenBeforeAd;
+    /** Je v prehrávači práve reklama (podľa posledného prehľadania)? */
+    private boolean adActive;
+    private long lastTapAt = -100_000;
     private Boolean loggedFullscreen;
 
-    /** Sleduje celú obrazovku mimo reklamy; každú zmenu zapíše do logu. */
-    private void trackFullscreen() {
-        if (!onWatchPage) {
-            contentFullscreen = false;
-            loggedFullscreen = null;
-            return;
-        }
-        boolean fs = isFullscreen();
-        boolean ad = false;
+    private void scheduleRestore() {
+        fullscreenStep = 0;
+        handler.removeCallbacks(restoreFullscreenTask);
+        handler.postDelayed(restoreFullscreenTask, RESTORE_FULLSCREEN_DELAY_MS);
+    }
+
+    /** Je v prehrávači reklama? Pri chybe vráti posledný známy stav. */
+    private boolean adShowing() {
         try {
             for (AccessibilityNodeInfo root : youtubeRoots()) {
                 for (AccessibilityNodeInfo player : fullPlayers(root)) {
-                    if (findAdIndicator(player) != null) ad = true;
+                    if (findAdIndicator(player) != null) return true;
                 }
             }
         } catch (RuntimeException e) {
+            return adActive;
+        }
+        return false;
+    }
+
+    /**
+     * Sleduje celú obrazovku a začiatok/koniec reklamy. Keď reklama skončí (preskočená, alebo sama)
+     * a pred ňou bolo video na celej obrazovke, vráti ju.
+     */
+    private void trackFullscreen() {
+        if (!onWatchPage) {
+            loggedFullscreen = null;
+            adActive = false;
+            fullscreenBeforeAd = false;
+            lastContentFullscreenAt = -100_000;
+            handler.removeCallbacks(restoreFullscreenTask);
             return;
         }
+        long now = SystemClock.uptimeMillis();
+        boolean fs = isFullscreen();
+        boolean ad = adShowing();
         if (loggedFullscreen == null || loggedFullscreen != fs) {
             Log.i(TAG, "Celá obrazovka " + (fs ? "ZAP" : "VYP") + (ad ? " (počas reklamy)" : ""));
             loggedFullscreen = fs;
         }
-        if (!ad) contentFullscreen = fs;
+        if (fs && !ad) lastContentFullscreenAt = now;
+        if (ad && !adActive) {
+            fullscreenBeforeAd = fullscreenBeforeAd || fs || now - lastContentFullscreenAt <= FULLSCREEN_MEMORY_MS;
+            handler.removeCallbacks(restoreFullscreenTask);
+            Log.i(TAG, "Reklama začala (celá obrazovka pred ňou=" + fullscreenBeforeAd + ")");
+        } else if (!ad && adActive) {
+            Log.i(TAG, "Reklama skončila" + (fullscreenBeforeAd ? " – vrátim celú obrazovku" : ""));
+            if (fullscreenBeforeAd) scheduleRestore();
+        }
+        adActive = ad;
     }
 
     /** Popisy tlačidla, ktoré zapne celú obrazovku (po normalizácii). */
@@ -808,11 +845,23 @@ public class SkipAdService extends AccessibilityService {
     private void restoreFullscreen() {
         if (isFullscreen()) {
             Log.i(TAG, fullscreenStep == 0 ? "Celá obrazovka zostala zapnutá"
-                    : "Celá obrazovka obnovená (krok " + fullscreenStep + ")");
+                    : "Celá obrazovka obnovená (po kroku " + (fullscreenStep - 1) + ")");
+            fullscreenBeforeAd = false;
             return;
         }
-        if (!onWatchPage || fullscreenStep > 2) {
-            if (fullscreenStep > 2) Log.i(TAG, "Celú obrazovku sa nepodarilo obnoviť");
+        if (!onWatchPage) {
+            fullscreenBeforeAd = false;
+            return;
+        }
+        if (adShowing()) {
+            // Ďalšia reklama za sebou – na reklamu neťukáme, vrátime to, keď skončí.
+            Log.i(TAG, "Ešte beží reklama – celú obrazovku vrátim po nej");
+            adActive = true;
+            return;
+        }
+        if (fullscreenStep > 2) {
+            Log.i(TAG, "Celú obrazovku sa nepodarilo obnoviť");
+            fullscreenBeforeAd = false;
             return;
         }
         String what = "nič nenájdené";
@@ -898,8 +947,12 @@ public class SkipAdService extends AccessibilityService {
      * netrafili Play/Pauza, a len raz – dve rýchle ťuknutia by video posunuli o 10 s.
      */
     private boolean tapToShowControls() {
+        long now = SystemClock.uptimeMillis();
+        if (now - lastTapAt < MIN_TAP_GAP_MS) return false;
         Rect b = playerBounds();
-        return b != null && tapAt(b.centerX(), b.top + b.height() * 0.65f);
+        if (b == null || !tapAt(b.centerX(), b.top + b.height() * 0.65f)) return false;
+        lastTapAt = now;
+        return true;
     }
 
     /** V YouTube potiahnutie po videu nahor zapne celú obrazovku. */
